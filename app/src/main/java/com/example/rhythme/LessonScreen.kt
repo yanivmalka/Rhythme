@@ -108,10 +108,10 @@ fun LessonScreen(
                     Card(
                         onClick = onTwoPlayers,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF2A65A).copy(alpha = 0.22f))
+                        colors = CardDefaults.cardColors(containerColor = com.example.rhythme.ui.theme.Gold.copy(alpha = 0.22f))
                     ) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Groups, contentDescription = null, tint = Color(0xFFF2A65A))
+                            Icon(Icons.Filled.Groups, contentDescription = null, tint = com.example.rhythme.ui.theme.Gold)
                             Spacer(Modifier.width(14.dp))
                             Column {
                                 Text(stringResource(R.string.tp_title), fontSize = 20.sp)
@@ -167,7 +167,7 @@ fun LessonScreen(
                     progressManager.reset()
                     refresh()
                     confirmResetAll = false
-                }) { Text(stringResource(R.string.reset), color = Color(0xFFFF6B6B)) }
+                }) { Text(stringResource(R.string.reset), color = com.example.rhythme.ui.theme.Miss) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmResetAll = false }) { Text(stringResource(R.string.cancel)) }
@@ -183,7 +183,7 @@ private fun ResetBackground() {
             .fillMaxSize()
             .padding(4.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFFB3261E)),
+            .background(Color(0xFFC94A56)), // soft coral, not alarm red
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -207,9 +207,9 @@ fun LessonCard(
             .padding(4.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (progress.stars == LessonProgress.MAX_STARS)
-                Color(0.2f, 0.6f, 0.3f, 1f)
+                Color(0xFF0B7A70) // completed: deep teal
             else if (com.example.rhythme.ui.theme.Palette.light)
-                Color(0xFF2F5FA8) // the card's text is white: keep the card dark in the light theme too
+                Color(0xFF2E3750) // the card's text is white: keep the card dark in the light theme too
             else
                 MaterialTheme.colorScheme.surfaceVariant
         )

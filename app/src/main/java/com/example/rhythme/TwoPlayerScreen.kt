@@ -149,13 +149,15 @@ private const val RUN_MS = 420L
 private const val CLIMB_MS = 300L
 private const val COLLECT_FX_MS = 700L
 
-private val P1Blue = Color(0xFF9CC2FF)
-private val P2Orange = Color(0xFFF2A65A)
-private val GuideGray = Color(0xFF8A8F99)
-private val HoldGreen: Color get() = Palette.pick(Color(0xFF34C759), Color(0xFF1E9E48))
-private val HoldRed: Color get() = Palette.pick(Color(0xFFFF6B6B), Color(0xFFD93025))
-private val ScoreGreen: Color get() = Palette.pick(Color(0xFF66DD77), Color(0xFF1E9E48))
-private val ScoreAmber: Color get() = Palette.pick(Color(0xFFFFC857), Color(0xFFB7791F))
+// "Live rhythm" palette: each player's half has its own color (turquoise / gold); the names P1Blue and
+// P2Orange are kept from the earlier look. Feedback colors come from theme/Color.kt.
+private val P1Blue = Color(0xFF2EC4B6)
+private val P2Orange = Color(0xFFF2B94B)
+private val GuideGray = Color(0xFF9AA3B5)
+private val HoldGreen: Color get() = com.example.rhythme.ui.theme.Hit
+private val HoldRed: Color get() = com.example.rhythme.ui.theme.Miss
+private val ScoreGreen: Color get() = com.example.rhythme.ui.theme.Hit
+private val ScoreAmber: Color get() = com.example.rhythme.ui.theme.Near
 private val BoltYellow = Color(0xFFFFE066)
 private val StarViolet = Color(0xFFC3A6FF)
 

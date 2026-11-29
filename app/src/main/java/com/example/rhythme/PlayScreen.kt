@@ -126,12 +126,14 @@ private const val SHOW_PRACTICE_PANEL = false // the panel that slides in from t
 /** The press and rest sounds' note can follow the music: [PlaySettings.touchPitch] / restPitch = this. */
 const val AUTO_PITCH = -1
 
-private val PadBlue = Color(0.2f, 0.5f, 0.9f)
-internal val FillBlue = Color(0xFF6FB1FF) // the pad "fills" with this from the bottom
-private val RingBlue: Color get() = Palette.pick(Color(0xFF7FD4FF), Color(0xFF1668C7))
-private val ReleaseGreen: Color get() = Palette.pick(Color(0xFF34C759), Color(0xFF1E9E48))
-private val OverRed: Color get() = Palette.pick(Color(0xFFFF6B6B), Color(0xFFD93025))
-private val RestGray: Color get() = Palette.pick(Color(0xFF9AA4B2), Color(0xFF6B7686)) // the ring while it counts a rest down
+// "Live rhythm" palette. The names are kept from the earlier blue look; the values are now gold ring,
+// teal hit and soft coral miss (see theme/Color.kt).
+private val PadBlue = Color(0xFF1A2030) // the pad's base (surface)
+internal val FillBlue = Color(0xFFF2B94B) // the pad "fills" with this from the bottom (brand gold)
+private val RingBlue: Color get() = com.example.rhythme.ui.theme.Gold // the ring that fills along the cycle
+private val ReleaseGreen: Color get() = com.example.rhythme.ui.theme.Hit
+private val OverRed: Color get() = com.example.rhythme.ui.theme.Miss
+private val RestGray: Color get() = com.example.rhythme.ui.theme.InkSecondary // the ring while it counts a rest down
 
 /**
  * What successive notes play: the same note every time, or one step after another up and
@@ -1746,8 +1748,8 @@ private const val HISTORY_SIZE = 15
 internal fun scoreColor(ratio: Float): Color {
     val off = kotlin.math.abs(ratio - 1f)
     return when {
-        off <= GOOD_WINDOW -> Palette.pick(Color(0xFF66DD77), Color(0xFF1E9E48))
-        off <= 0.3f -> Palette.pick(Color(0xFFFFC857), Color(0xFFB7791F))
+        off <= GOOD_WINDOW -> com.example.rhythme.ui.theme.Hit
+        off <= 0.3f -> com.example.rhythme.ui.theme.Near
         else -> OverRed
     }
 }
