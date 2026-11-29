@@ -6,6 +6,12 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.DrawerValue
@@ -76,7 +82,18 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         ) {
-                            when (val screen = currentScreen) {
+                            // Screens fade through each other (short, ease-out). Keyed by screen type so a
+                            // lesson change inside the play screen updates in place instead of fading.
+                            AnimatedContent(
+                                targetState = currentScreen,
+                                transitionSpec = {
+                                    fadeIn(tween(SCREEN_FADE_MS, delayMillis = 90, easing = LinearOutSlowInEasing)) togetherWith
+                                        fadeOut(tween(90))
+                                },
+                                contentKey = { it::class },
+                                label = "screen"
+                            ) { screen ->
+                            when (screen) {
                                 is Screen.Play -> {
                                     RhythmPlayScreen(
                                         playSettings,
@@ -114,6 +131,7 @@ class MainActivity : ComponentActivity() {
                                         MenuItem.ABOUT -> AboutScreen(updates, back)
                                     }
                                 }
+                            }
                             }
                         }
                         UpdatePrompt(updates)

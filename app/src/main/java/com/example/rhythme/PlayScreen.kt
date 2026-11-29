@@ -841,6 +841,7 @@ fun RhythmPlayScreen(
             // Transport: << - [play/stop] + >>
             TransportRow(
                 isPlaying = isPlaying,
+                bpm = pendingBpm,
                 onPlayStop = { if (isPlaying) stopPlaying() else startPlaying() },
                 onPrevMark = { pendingBpm = Tempo.previousMark(pendingBpm) },
                 onMinus = { pendingBpm = Tempo.clamp(pendingBpm - Tempo.STEP) },
@@ -1431,6 +1432,7 @@ private fun PadLabel(holdPhase: () -> Int, hintVisible: Boolean, demoMode: Boole
 @Composable
 private fun TransportRow(
     isPlaying: Boolean,
+    bpm: Int,
     onPlayStop: () -> Unit,
     onPrevMark: () -> Unit,
     onMinus: () -> Unit,
@@ -1452,7 +1454,8 @@ private fun TransportRow(
         IconButton(onClick = onMinus) {
             Icon(Icons.Filled.Remove, stringResource(R.string.cd_tempo_minus), tint = tint)
         }
-        FilledIconButton(onClick = onPlayStop, modifier = Modifier.size(56.dp)) {
+        // While stopped, the button breathes at the chosen tempo: an invitation that also shows the pace
+        FilledIconButton(onClick = onPlayStop, modifier = Modifier.size(56.dp).beatPulse(bpm, enabled = !isPlaying)) {
             Icon(
                 if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
                 stringResource(if (isPlaying) R.string.cd_stop else R.string.cd_play),
