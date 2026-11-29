@@ -1,11 +1,14 @@
 package com.example.rhythme.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
 // Dark: deep blue-charcoal with warm gold. Own scheme (no wallpaper colors) so the look is the same
 // on every phone.
@@ -64,6 +67,16 @@ private val LightColorScheme = lightColorScheme(
     onError = Color.White,
 )
 
+// Round and generous: cards 24 dp, big buttons/sheets 28 dp, chips fully round. Base spacing is 8 dp
+// (screens keep ~20 dp side padding); main controls should be at least 56 dp for the thumb.
+val RhythmeShapes = Shapes(
+    extraSmall = RoundedCornerShape(12.dp), // menus, text fields, snackbars
+    small = RoundedCornerShape(50),         // chips: full pill
+    medium = RoundedCornerShape(24.dp),     // cards
+    large = RoundedCornerShape(28.dp),      // dialogs, bottom sheets
+    extraLarge = RoundedCornerShape(32.dp),
+)
+
 @Composable
 fun MyApplicationTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -73,6 +86,7 @@ fun MyApplicationTheme(
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
         typography = Typography,
+        shapes = RhythmeShapes,
         content = content,
     )
 }

@@ -182,7 +182,7 @@ private fun ResetBackground() {
         modifier = Modifier
             .fillMaxSize()
             .padding(4.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(24.dp)) // matches the lesson card's corners
             .background(Color(0xFFC94A56)), // soft coral, not alarm red
         contentAlignment = Alignment.Center
     ) {
