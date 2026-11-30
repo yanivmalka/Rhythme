@@ -37,7 +37,10 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -126,6 +129,15 @@ private const val TEMPO_DOWN_SHARE = 0.4f   // ...this weak: slower again (never
 private const val P2_SEMITONES = 0          // both players play the same note (each on their own sound)
 private const val SURPRISE_CHANCE = 0.2f    // share of the guide's notes that carry a surprise (the same waves for both players)
 private const val MAX_BEST_GIFTS_IN_A_ROW = 2 // after this many top-size gifts in a row, a player's next one is smaller
+
+// The three skills (each needs CHARGE_PERFECTS perfect notes). The two attacks give the other player
+// one beat of warning (their waves flicker); a perfect note started during it softens the attack.
+private const val HARDER_BEATS = 2          // "Harder" lasts this long after its warning
+private const val HARDER_GRACE = 0.6f       // ...and the timing and length windows shrink to this share
+private const val DISRUPT_BEATS = 4         // "Mix-up" lasts this long after its warning
+private const val DISRUPT_SHARE = 55        // percent of the waves it hides or doubles (half of that once softened)
+private const val AUTO_BEATS = 8            // how long the autoplayer plays for you
+private const val AUTO_ONSET_SIGMA = 35.0   // its timing, in ms: mostly "good", sometimes "perfect"
 private const val COIN_POINTS = 50          // each coin is worth more than the one before: 50, 100, 150...
 private const val BOLT_CHARGE = 3           // a bolt charges the skills by this many perfect notes
 private const val STAR_COMBO = 4            // a star adds this much to the combo
@@ -164,9 +176,9 @@ private val StarViolet = Color(0xFFC3A6FF)
 
 /** Moves a player can fire at the other one once enough perfect notes have charged it. */
 enum class Skill(@StringRes val nameRes: Int, @StringRes val descRes: Int, val icon: ImageVector) {
-    FOG(R.string.tp_skill_fog, R.string.tp_skill_fog_desc, Icons.Filled.Cloud),
-    FREEZE(R.string.tp_skill_freeze, R.string.tp_skill_freeze_desc, Icons.Filled.AcUnit),
-    SHIELD(R.string.tp_skill_shield, R.string.tp_skill_shield_desc, Icons.Filled.Shield)
+    HARDER(R.string.tp_skill_harder, R.string.tp_skill_harder_desc, Icons.Filled.TrendingUp),
+    AUTOPLAY(R.string.tp_skill_auto, R.string.tp_skill_auto_desc, Icons.Filled.SmartToy),
+    DISRUPT(R.string.tp_skill_disrupt, R.string.tp_skill_disrupt_desc, Icons.Filled.Shuffle)
 }
 
 /** Prizes that sit on some of the waves, for the running man to collect. */
@@ -280,6 +292,25 @@ class TwoPlayer(
     internal var waitBeatMs = 0.0
     internal var waitBeats = 0
 
+    // Attacks fired at this player ("Harder", "Mix-up"): a one-beat warning from [hitWarnAt], the
+    // effect from [hitFrom] to [hitUntil]
+    internal var hitKind: Skill? = null
+    internal var hitWarnAt = 0L
+    internal var hitFrom = 0L
+    internal var hitUntil = 0L
+    internal var hitSeed = 0
+    internal var hitHides = true   // "Mix-up": hides some waves (true) or adds fake ones (false)
+    internal var hitEased = false  // a perfect note during the warning softened it
+    var softenedAt by mutableLongStateOf(0L)
+
+    // The autoplayer, while it plays for this player ([autoUntil] 0 = off)
+    internal var autoStart = 0L
+    internal var autoUntil = 0L
+    internal var autoNote = -1
+    internal var autoOnset = 0L
+    internal var autoHolding = false
+    internal var autoReleaseAt = 0L
+
     // What was said about the last note, and about the last surprise
     var verdictRes by mutableIntStateOf(0)
     var popup by mutableStateOf("")
@@ -322,6 +353,8 @@ class TwoPlayer(
         recentOnsets.clear(); recentLengths.clear(); recentHits.clear()
         jumpAt = 0L; runTo = 0L; move = ManMove.NONE; moveAt = 0L; pendingCollect = -1; fxAt = 0L
         verdictRes = 0; popup = ""; shownAt = 0L; bonusText = ""; bonusAt = 0L
+        hitKind = null; hitEased = false; softenedAt = 0L
+        autoUntil = 0L; autoHolding = false; autoNote = -1
     }
 }
 
@@ -379,6 +412,33 @@ private class Schedule(val total: Int, val countInStart: Long, first: RoundTimin
     }
 }
 
+// ---- Attacks fired at a player ("Harder" and "Mix-up"): which waves they touch ----
+
+/** Does the attack on this player cover wave [n]: does the wave overlap the time the effect is on? */
+private fun TwoPlayer.attackCovers(schedule: Schedule, n: Int): Boolean {
+    if (hitKind == null || n < 0) return false
+    val start = schedule.noteStart(n)
+    return start < hitUntil && start + schedule.noteMs(n) > hitFrom
+}
+
+/** A steady pseudo-random 0..99 for wave [n] under this attack. */
+private fun TwoPlayer.attackRoll(n: Int): Int = (((n * -1640531527 + hitSeed * 40503) ushr 16) and 0x7fff) % 100
+
+private fun TwoPlayer.attackPicks(schedule: Schedule, n: Int): Boolean =
+    attackCovers(schedule, n) && attackRoll(n) < (if (hitEased) DISRUPT_SHARE / 2 else DISRUPT_SHARE)
+
+/** "Mix-up", the hiding kind: wave [n] is not shown to this player (they play it by feel). */
+private fun TwoPlayer.waveHidden(schedule: Schedule, n: Int): Boolean =
+    hitKind == Skill.DISRUPT && hitHides && attackPicks(schedule, n)
+
+/** "Mix-up", the doubling kind: a fake wave sits in the rest after wave [n]. */
+private fun TwoPlayer.fakeAfter(schedule: Schedule, n: Int): Boolean =
+    hitKind == Skill.DISRUPT && !hitHides && attackPicks(schedule, n)
+
+/** "Harder": wave [n] is tougher for this player (drawn raised, with tighter windows). */
+private fun TwoPlayer.waveHarder(schedule: Schedule, n: Int): Boolean =
+    hitKind == Skill.HARDER && attackCovers(schedule, n)
+
 private enum class Stage { SETUP, GAME, RESULTS }
 
 /**
@@ -399,9 +459,9 @@ fun TwoPlayerScreen(
         val first = settings.instrument
         val second = if (first == Instrument.GUITAR) Instrument.PIANO else Instrument.GUITAR
         listOf(
-            TwoPlayer(0, name1, P1Blue, listOf(Skill.FOG, Skill.SHIELD), first,
+            TwoPlayer(0, name1, P1Blue, listOf(Skill.AUTOPLAY, Skill.HARDER), first,
                 if (settings.scale == Scale.NONE) Scale.MAJOR else settings.scale),
-            TwoPlayer(1, name2, P2Orange, listOf(Skill.FOG, Skill.FREEZE), second,
+            TwoPlayer(1, name2, P2Orange, listOf(Skill.DISRUPT, Skill.HARDER), second,
                 if (settings.scale == Scale.NONE) Scale.MAJOR else settings.scale) // the scale is shared
         )
     }
@@ -728,6 +788,8 @@ private fun TwoPlayerGame(
         }
     }
 
+    val autoRnd = remember { java.util.Random(startAt + 2) } // the autoplayer's timing, and how an attack mixes the waves up
+
     var now by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
     var beat by remember { mutableIntStateOf(-1) }
     var tempoChangeAt by remember { mutableLongStateOf(0L) }
@@ -811,13 +873,14 @@ private fun TwoPlayerGame(
         val k = schedule.nearest(t)
         val counted = t >= schedule.t0 - schedule.round(0).cycleMs / 2 && k in 0 until total && k !in p.hit
         p.pressNoteMs = schedule.noteMs(k.coerceIn(0, total - 1))
-        p.pressGrace = grace(k)
+        // "Harder" shrinks the windows for the waves it covers (less so once softened)
+        p.pressGrace = grace(k) * (if (p.waveHarder(schedule, k)) HARDER_GRACE * (if (p.hitEased) 1.4f else 1f) else 1f)
         if (k in p.hit) p.combo = 0 // a second press for the same note: no points, and the combo breaks
         if (counted) {
             p.hit.add(k)
             p.pressNote = k
             p.pressOnsetMs = t - schedule.noteStart(k)
-            p.pressBlind = t < p.fogUntil
+            p.pressBlind = t < p.fogUntil || p.waveHidden(schedule, k) // a wave that was hidden: played by feel, double points
         }
         p.marks.add(Mark(t, 0L, p.pressNoteMs, counted, p.pressGrace))
         while (p.marks.size > 16) p.marks.removeAt(0)
@@ -860,7 +923,8 @@ private fun TwoPlayerGame(
 
     fun release(p: TwoPlayer, t: Long) {
         if (p.pressAt == 0L) return
-        val held = t - p.pressAt
+        val startedAt = p.pressAt
+        val held = t - startedAt
         p.pressAt = 0L
         holdSoundOff(p)
         holdVibration(t)
@@ -882,6 +946,11 @@ private fun TwoPlayerGame(
             off <= LENGTH_GOOD * g -> BONUS_LENGTH
             off <= LENGTH_OK * g -> BONUS_LENGTH_OK
             else -> 0
+        }
+        // A perfect note started during the one-beat warning softens the attack coming at this player
+        if (base == POINTS_PERFECT && p.hitKind != null && !p.hitEased && startedAt < p.hitFrom) {
+            p.hitEased = true
+            p.softenedAt = t
         }
         if (base >= POINTS_GOOD) {
             p.combo++
@@ -927,18 +996,24 @@ private fun TwoPlayerGame(
         if (p.charge < CHARGE_PERFECTS || finished) return
         p.charge = 0
         p.skillsUsed++
-        val other = players[1 - p.index]
-        val until = t + (SKILL_BEATS * schedule.round(schedule.indexAt(t)).pulseMs).toLong()
-        if (skill == Skill.SHIELD) {
-            p.shieldUp = true
-        } else if (other.shieldUp) {
-            other.shieldUp = false
-            other.blocked++
-            other.show(R.string.tp_blocked, "", t)
-        } else if (skill == Skill.FOG) {
-            other.fogUntil = until
+        val pulse = schedule.round(schedule.indexAt(t).coerceAtLeast(0)).pulseMs
+        if (skill == Skill.AUTOPLAY) {
+            // An automatic player presses for this player for a few seconds
+            p.autoStart = t
+            p.autoUntil = t + (AUTO_BEATS * pulse).toLong()
+            p.autoNote = schedule.nextAfter(t)
+            p.autoOnset = (autoRnd.nextGaussian() * AUTO_ONSET_SIGMA).toLong().coerceIn(-90L, 90L)
+            p.autoHolding = false
         } else {
-            other.freezeUntil = until
+            // An attack on the other player: one beat of warning (their waves flicker), then it lands
+            val other = players[1 - p.index]
+            other.hitKind = skill
+            other.hitWarnAt = t
+            other.hitFrom = t + pulse.toLong()
+            other.hitUntil = other.hitFrom + ((if (skill == Skill.HARDER) HARDER_BEATS else DISRUPT_BEATS) * pulse).toLong()
+            other.hitSeed = autoRnd.nextInt()
+            other.hitHides = autoRnd.nextBoolean() // "Mix-up" hides waves or adds fake ones, at random
+            other.hitEased = false
         }
         if (settings.soundEnabled) audio.playChime(doubleArrayOf(392.0, 523.25, 784.0), gapMs = 60, level = 0.2)
     }
@@ -1000,6 +1075,29 @@ private fun TwoPlayerGame(
         p.jumpAt = t
     }
 
+    /** The autoplayer: while it is on, it presses and lets go of each guide note for the player. */
+    fun autoStep(p: TwoPlayer, t: Long) {
+        if (p.autoUntil == 0L) return
+        if (p.autoHolding) {
+            if (t < p.autoReleaseAt) return
+            p.autoHolding = false
+            release(p, t)
+        }
+        if (t >= p.autoUntil) { p.autoUntil = 0L; return } // its time is up (the last note was let go first)
+        if (p.pressAt > 0L) return                         // the person is holding the pad themselves
+        val k = p.autoNote
+        if (k < 0 || k >= total) return
+        val start = schedule.noteStart(k)
+        if (t < start + p.autoOnset) return
+        if (t - start > schedule.round(k).cycleMs / 2) { p.autoNote = k + 1; return } // too late for this one
+        press(p, t)
+        p.autoHolding = true
+        val noteMs = schedule.noteMs(k)
+        p.autoReleaseAt = t + (noteMs * (1.0 + autoRnd.nextGaussian() * 0.07)).toLong().coerceAtLeast(noteMs / 2)
+        p.autoNote = k + 1
+        p.autoOnset = (autoRnd.nextGaussian() * AUTO_ONSET_SIGMA).toLong().coerceIn(-90L, 90L)
+    }
+
     // The clock: one value per frame for everything drawn. Held notes swell within each cycle
     // and sound again at each new cycle, like on the main play screen.
     LaunchedEffect(Unit) {
@@ -1019,6 +1117,7 @@ private fun TwoPlayerGame(
                 } else {
                     lap[p.index] = 0
                 }
+                autoStep(p, now)
                 idleMove(p, now)
                 // After a slip, the surprise on the wave he climbs is his once he is up
                 if (p.pendingCollect >= 0 && now >= p.pendingCollectAt) {
@@ -1114,8 +1213,9 @@ private fun TwoPlayerGame(
             delay(hold)
             release(bot, SystemClock.uptimeMillis())
             // A charged skill goes out now and then
-            if (bot.charge >= CHARGE_PERFECTS && bot.skills.isNotEmpty() && rnd.nextDouble() < 0.4) {
-                fire(bot, bot.skills[rnd.nextInt(bot.skills.size)], SystemClock.uptimeMillis())
+            val usable = bot.skills.filter { it != Skill.AUTOPLAY } // it plays by itself already
+            if (bot.charge >= CHARGE_PERFECTS && usable.isNotEmpty() && rnd.nextDouble() < 0.4) {
+                fire(bot, usable[rnd.nextInt(usable.size)], SystemClock.uptimeMillis())
             }
         }
     }
@@ -1310,6 +1410,16 @@ private fun PlayerHalf(
                         else -> p.color.copy(alpha = 0.3f)
                     }
                     drawCircle(fill, padR)
+                    if (p.autoUntil > 0L && now < p.autoUntil) {
+                        // The autoplayer's time left, as a ring that empties
+                        val left = (p.autoUntil - now).toFloat() / (p.autoUntil - p.autoStart).coerceAtLeast(1L)
+                        val ar = r - stroke * 1.05f
+                        drawArc(
+                            StarGold, -90f, 360f * left, useCenter = false,
+                            topLeft = Offset(center.x - ar, center.y - ar), size = Size(2 * ar, 2 * ar),
+                            style = Stroke(stroke * 0.55f, cap = StrokeCap.Round)
+                        )
+                    }
                     if (flash) drawCircle(Color.White.copy(alpha = 0.7f * (1f - pos / 140f)), padR, style = Stroke(stroke * 0.6f))
                 }
                 val label = when {
@@ -1334,6 +1444,15 @@ private fun PlayerHalf(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.TopEnd)
+                )
+            }
+            if (p.softenedAt > 0L && now - p.softenedAt < VERDICT_MS) {
+                Text(
+                    stringResource(R.string.tp_eased),
+                    color = HoldGreen,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomEnd)
                 )
             }
             if (p.bonusText.isNotEmpty() && now - p.bonusAt < VERDICT_MS) {
@@ -1404,19 +1523,45 @@ private fun WaveGraph(
         if (!fogged) {
             // The guide. There are no waves during the count-in: until the first one slides in
             // from the right there is only the flat ground line
+            // An attack on this player shows here: one beat of warning (the waves flicker), then
+            // "Harder" waves are drawn raised in coral, and "Mix-up" hides some waves or adds fake ones
+            val warning = p.hitKind != null && now >= p.hitWarnAt && now < p.hitFrom
+            val guideAlpha = if (warning && (now / 90) % 2 == 0L) 0.25f else 1f
+            val raised = high - (low - high) * 0.3f
             val path = Path()
+            val hard = Path()
             path.moveTo(0f, low)
             for (n in from.coerceAtLeast(0)..to) {
                 val s = schedule.noteStart(n)
                 val e = s + schedule.noteMs(n)
-                if (x(e) < 0f || x(s) > size.width) continue
-                path.lineTo(x(s), low)
-                path.lineTo(x(s), high)
-                path.lineTo(x(e), high)
-                path.lineTo(x(e), low)
+                if (x(e) >= 0f && x(s) <= size.width) {
+                    if (p.waveHarder(schedule, n)) {
+                        hard.moveTo(x(s), low)
+                        hard.lineTo(x(s), raised)
+                        hard.lineTo(x(e), raised)
+                        hard.lineTo(x(e), low)
+                    } else if (!p.waveHidden(schedule, n)) {
+                        path.lineTo(x(s), low)
+                        path.lineTo(x(s), high)
+                        path.lineTo(x(e), high)
+                        path.lineTo(x(e), low)
+                    }
+                }
+                if (p.fakeAfter(schedule, n)) {
+                    // A fake wave in the middle of the rest, drawn just like a real one
+                    val fs = e + schedule.noteMs(n) / 4
+                    val fe = fs + schedule.noteMs(n) / 2
+                    if (x(fe) >= 0f && x(fs) <= size.width) {
+                        path.lineTo(x(fs), low)
+                        path.lineTo(x(fs), high)
+                        path.lineTo(x(fe), high)
+                        path.lineTo(x(fe), low)
+                    }
+                }
             }
             path.lineTo(size.width, low)
-            drawPath(path, GuideGray, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
+            drawPath(path, GuideGray.copy(alpha = guideAlpha), style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
+            drawPath(hard, com.example.rhythme.ui.theme.Miss.copy(alpha = guideAlpha), style = Stroke(3.dp.toPx(), join = StrokeJoin.Round))
 
             // This player's own gifts still to take, bobbing above their waves (a bigger bolt or
             // star is drawn a little bigger)
@@ -1595,6 +1740,17 @@ private fun DrawScope.drawRunningMan(p: TwoPlayer, now: Long, x: (Double) -> Flo
         ManShape.CROUCH -> floatArrayOf(-0.3f, -0.3f, 0.3f, -0.3f) to floatArrayOf(-0.22f, 0f, 0.22f, 0f)
     }
     drawFigure(foot, h, Ink, pose.tilt, arms, legs)
+    if (p.autoUntil > 0L && now < p.autoUntil) {
+        // The autoplayer is on: a rope swings around him, so it shows he is playing for the person
+        val c = foot + Offset(0f, -h * 0.5f)
+        val rx = h * 0.62f
+        val ry = h * 0.8f
+        drawArc(
+            StarGold, (now % 600L) / 600f * 360f, 250f, useCenter = false,
+            topLeft = c - Offset(rx, ry), size = Size(2 * rx, 2 * ry),
+            style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round)
+        )
+    }
 }
 
 /**

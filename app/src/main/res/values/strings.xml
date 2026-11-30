@@ -221,6 +221,13 @@
     <string name="tp_late">Late</string>
     <string name="tp_miss">Miss</string>
     <string name="tp_blocked">Blocked!</string>
+    <string name="tp_skill_harder">Harder</string>
+    <string name="tp_skill_harder_desc">makes the other player\'s next waves tougher for 2 beats: tighter timing</string>
+    <string name="tp_skill_auto">Autoplay</string>
+    <string name="tp_skill_auto_desc">an automatic player plays for you for a few seconds, nearly perfectly</string>
+    <string name="tp_skill_disrupt">Mix-up</string>
+    <string name="tp_skill_disrupt_desc">hides some of the other player\'s waves, or adds fake ones, for 4 beats</string>
+    <string name="tp_eased">Softened!</string>
     <string name="tp_stop">Stop</string>
     <string name="tp_wins">%1$s wins!</string>
     <string name="tp_tie">It\'s a tie!</string>

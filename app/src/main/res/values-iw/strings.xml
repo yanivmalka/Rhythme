@@ -217,6 +217,13 @@
     <string name="tp_late">מאוחר</string>
     <string name="tp_miss">פספוס</string>
     <string name="tp_blocked">נחסם!</string>
+    <string name="tp_skill_harder">קשה יותר</string>
+    <string name="tp_skill_harder_desc">מקשה על הגלים הבאים של השחקן השני ל-2 פעמות: חלון תזמון צר יותר</string>
+    <string name="tp_skill_auto">נגן אוטומטי</string>
+    <string name="tp_skill_auto_desc">שחקן אוטומטי מנגן במקומך כמה שניות, כמעט בלי טעויות</string>
+    <string name="tp_skill_disrupt">בלבול</string>
+    <string name="tp_skill_disrupt_desc">מעלים חלק מהגלים של השחקן השני, או מוסיפים גלים מזויפים, ל-4 פעמות</string>
+    <string name="tp_eased">רוכך!</string>
     <string name="tp_stop">עצירה</string>
     <string name="tp_wins">הניצחון של %1$s!</string>
     <string name="tp_tie">תיקו!</string>
