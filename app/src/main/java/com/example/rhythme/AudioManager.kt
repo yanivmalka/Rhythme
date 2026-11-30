@@ -94,8 +94,19 @@ class AudioManager {
         val t = i.toDouble() / sampleRate
         (sin(2 * PI * hz * t) * exp(-t * 90) * level).toFloat()
     }
-    private val clicks = arrayOf(makeClick(1000.0, 0.45), makeClick(1250.0, 0.5), makeClick(1600.0, 0.6))
+    // A drumstick "tek": a little noise and a woody ring around 1.9 kHz, over in about 30 ms
+    private fun makeStick(): FloatArray {
+        val rnd = java.util.Random(7)
+        return FloatArray(sampleRate * 32 / 1000) { i ->
+            val t = i.toDouble() / sampleRate
+            val noise = (rnd.nextDouble() * 2 - 1) * exp(-t * 260)
+            val wood = sin(2 * PI * 1900.0 * t) * exp(-t * 170) + 0.5 * sin(2 * PI * 3100.0 * t) * exp(-t * 230)
+            (noise * 0.35 + wood * 0.55).toFloat()
+        }
+    }
+    private val clicks = arrayOf(makeClick(1000.0, 0.45), makeClick(1250.0, 0.5), makeClick(1600.0, 0.6), makeStick())
     @Volatile private var clickAccent = 0
+    private val STICK = 3 // the index of the drumstick sample in [clicks]
 
     /**
      * Loads the instrument recordings from assets/samples in the background. Until they are
@@ -191,6 +202,13 @@ class AudioManager {
     /** The second voice's [strike]: a new hit or pluck at each cycle of a long hold. */
     fun strike2() {
         strike2Requested.set(true)
+    }
+
+    /** One drumstick tap, for counting in: "tek, tek, tek, tek". */
+    fun playStick(volume: Float = 1f) {
+        clickVolume = volume.coerceIn(0f, 2f)
+        clickAccent = STICK
+        clickRequested.set(true)
     }
 
     /** [accent]: 0 normal, 1 medium, 2 strong (first beat of the bar). */

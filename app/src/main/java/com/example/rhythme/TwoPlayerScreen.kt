@@ -124,7 +124,8 @@ private const val VERDICT_MS = 900L         // how long "Perfect", "+150" etc. s
 private const val TEMPO_UP_SHARE = 0.75f    // both players together this good in a round: the next one is faster
 private const val TEMPO_DOWN_SHARE = 0.4f   // ...this weak: slower again (never below the starting tempo)
 private const val P2_SEMITONES = 0          // both players play the same note (each on their own sound)
-private const val SURPRISE_CHANCE = 0.2f    // share of the guide's notes that carry a surprise
+private const val SURPRISE_CHANCE = 0.2f    // share of the guide's notes that carry a surprise (the same waves for both players)
+private const val MAX_BEST_GIFTS_IN_A_ROW = 2 // after this many top-size gifts in a row, a player's next one is smaller
 private const val COIN_POINTS = 50          // each coin is worth more than the one before: 50, 100, 150...
 private const val BOLT_CHARGE = 3           // a bolt charges the skills by this many perfect notes
 private const val STAR_COMBO = 4            // a star adds this much to the combo
@@ -170,6 +171,13 @@ enum class Skill(@StringRes val nameRes: Int, @StringRes val descRes: Int, val i
 
 /** Prizes that sit on some of the waves, for the running man to collect. */
 internal enum class Surprise { COIN, BOLT, STAR }
+
+/**
+ * What waits on one wave for one player. Both players get a gift on the same waves, at the same
+ * moment, but each draws their own [type] and size. [tier] 1..3 is how big a bolt or star is
+ * (a coin's worth grows with the coins taken, so its tier is fixed at 2).
+ */
+internal class Gift(val type: Surprise, val tier: Int)
 
 /** One press on the pad, for the graph. [end] = 0 while it is still held; [counted]: it played a note of the guide. */
 internal data class Mark(val start: Long, val end: Long, val noteMs: Long, val counted: Boolean, val grace: Float)
@@ -265,6 +273,12 @@ class TwoPlayer(
     internal var fxType by mutableStateOf(Surprise.COIN)
     internal var fxAt by mutableLongStateOf(0L)
     internal var fxNote = -1
+
+    // Before the first press the man waits on the ground line, waving once per count-in beat and
+    // crouching on the last one (the time the count-in starts, the beat's length, how many beats)
+    internal var waitStart = 0L
+    internal var waitBeatMs = 0.0
+    internal var waitBeats = 0
 
     // What was said about the last note, and about the last surprise
     var verdictRes by mutableIntStateOf(0)
@@ -689,10 +703,29 @@ private fun TwoPlayerGame(
             RoundTiming(startAt + (COUNT_IN_BARS * ts.pulsesPerBar * pulse).toLong(), startBpm, note.durationMs(startBpm), pulse)
         )
     }
-    // Surprises on some of the waves, the same for both players (none on the very first notes)
-    val surprises = remember {
+    // Gifts on some of the waves (none on the very first notes). Which waves is one random draw
+    // shared by both players, so a gift shows up on both sides at the same moment; what it is
+    // (type and size) is drawn separately for each player. So that one side doesn't get a long run
+    // of top-size gifts, the next one after MAX_BEST_GIFTS_IN_A_ROW of them is drawn smaller.
+    val gifts = remember {
         val rnd = Random(startAt)
-        Array(total) { k -> if (k >= 2 && rnd.nextFloat() < SURPRISE_CHANCE) Surprise.entries[rnd.nextInt(Surprise.entries.size)] else null }
+        val onWave = BooleanArray(total) { k -> k >= 2 && rnd.nextFloat() < SURPRISE_CHANCE }
+        Array(2) { pi ->
+            val own = Random(startAt + 17L * (pi + 1))
+            var bestRun = 0
+            Array<Gift?>(total) { k ->
+                if (!onWave[k]) null else {
+                    val type = Surprise.entries[own.nextInt(Surprise.entries.size)]
+                    val tier = when {
+                        type == Surprise.COIN -> 2
+                        bestRun >= MAX_BEST_GIFTS_IN_A_ROW -> 1 + own.nextInt(2)
+                        else -> 1 + own.nextInt(3)
+                    }
+                    bestRun = if (tier == 3) bestRun + 1 else 0
+                    Gift(type, tier)
+                }
+            }
+        }
     }
 
     var now by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
@@ -735,9 +768,9 @@ private fun TwoPlayerGame(
     }
 
     fun collect(p: TwoPlayer, k: Int, t: Long) {
-        val s = surprises.getOrNull(k) ?: return
+        val gift = gifts[p.index].getOrNull(k) ?: return
         if (!p.collectedNotes.add(k)) return
-        p.bonusText = when (s) {
+        p.bonusText = when (gift.type) {
             Surprise.COIN -> {
                 p.coins++
                 val points = COIN_POINTS * p.coins // each coin is worth more than the last
@@ -746,18 +779,20 @@ private fun TwoPlayerGame(
             }
             Surprise.BOLT -> {
                 p.bolts++
-                p.charge = minOf(CHARGE_PERFECTS, p.charge + BOLT_CHARGE)
-                "⚡+$BOLT_CHARGE"
+                val charge = BOLT_CHARGE + gift.tier - 2 // 2, 3 or 4 perfect notes' worth
+                p.charge = minOf(CHARGE_PERFECTS, p.charge + charge)
+                "⚡+$charge"
             }
             Surprise.STAR -> {
                 p.stars++
-                p.combo += STAR_COMBO
+                val combo = STAR_COMBO + gift.tier - 2 // 3, 4 or 5
+                p.combo += combo
                 if (p.combo > p.bestCombo) p.bestCombo = p.combo
-                "★ +$STAR_COMBO"
+                "★ +$combo"
             }
         }
         p.bonusAt = t
-        p.fxType = s
+        p.fxType = gift.type
         p.fxAt = t
         p.fxNote = k
         if (settings.soundEnabled) audio.playChime(doubleArrayOf(1318.5, 1760.0), gapMs = 50, level = 0.14)
@@ -790,20 +825,12 @@ private fun TwoPlayerGame(
         // The running man jumps onto this press: onto its wave when it is on time; short of it
         // when it came too early or played no note, and then he runs on and climbs the next wave
         val early = !counted || p.pressOnsetMs < -GOOD_MS * p.pressGrace
+        // The first time he jumps up from the ground line, where he has been waiting and waving
+        // under the "now" line (manNow gives that spot while he waits)
         val (fromAt, fromLevel) = manNow(p, t)
-        p.jump = when {
-            p.jumpAt == 0L -> Jump.ENTER
-            early -> Jump.SLIP
-            else -> Jump.JUMP
-        }
-        if (p.jump == Jump.ENTER) {
-            // The first time he drops from a high step above, onto the first wave pressed
-            p.fromAt = t - p.pressNoteMs * 0.4
-            p.fromLevel = -0.9f
-        } else {
-            p.fromAt = fromAt
-            p.fromLevel = fromLevel
-        }
+        p.jump = if (early) Jump.SLIP else Jump.JUMP
+        p.fromAt = fromAt
+        p.fromLevel = fromLevel
         p.pendingCollect = -1
         if (early) {
             p.landAt = t
@@ -818,7 +845,6 @@ private fun TwoPlayerGame(
             } else {
                 p.runTo = 0L
             }
-            if (p.jump == Jump.ENTER) p.jump = Jump.SLIP
         } else {
             p.landAt = maxOf(t, schedule.noteStart(k)) + p.pressNoteMs / 3
             p.landLow = false
@@ -935,17 +961,14 @@ private fun TwoPlayerGame(
         schedule.rounds.add(RoundTiming(rt.end, next, note.durationMs(next), ts.pulseMs(next)))
     }
 
-    // The man is on the waves from the start: he drops onto the first count-in wave ahead
+    // No waves during the count-in: the man stands on the ground line, waving once per beat in
+    // time with the drumsticks and crouching on the last one, until the first real wave comes
     LaunchedEffect(Unit) {
-        val k0 = schedule.indexAt(startAt) + 1
         players.forEach { p ->
-            p.jump = Jump.ENTER
-            p.landAt = schedule.noteStart(k0) + schedule.noteMs(k0) / 3
-            p.landLow = false
-            p.fromAt = p.landAt - schedule.noteMs(k0) * 0.4
-            p.fromLevel = -0.9f
-            p.runTo = 0L
-            p.jumpAt = startAt
+            p.jumpAt = 0L
+            p.waitStart = startAt
+            p.waitBeatMs = schedule.rounds[0].pulseMs
+            p.waitBeats = COUNT_IN_BARS * ts.pulsesPerBar
         }
     }
 
@@ -1011,18 +1034,22 @@ private fun TwoPlayerGame(
 
     // The conductor: count-in, then round after round the beat, the misses and the next tempo
     LaunchedEffect(Unit) {
-        fun beats(from: Long, pulseMs: Double, count: Int) = launch {
+        // [sticks]: the count-in is clicked out like a drummer's sticks, "tek, tek, tek, tek"
+        fun beats(from: Long, pulseMs: Double, count: Int, sticks: Boolean = false) = launch {
             for (n in 0 until count) {
                 val at = from + (n * pulseMs).toLong()
                 delay(at - SystemClock.uptimeMillis())
                 beat = n % ts.pulsesPerBar
                 val accent = ts.accents[n % ts.pulsesPerBar]
-                if (settings.beatSound) audio.playClick(volumeGain(settings.clickVolume), accent)
+                if (settings.beatSound) {
+                    if (sticks) audio.playStick(volumeGain(settings.clickVolume))
+                    else audio.playClick(volumeGain(settings.clickVolume), accent)
+                }
                 if (settings.vibrationEnabled) haptics.tick(accent)
             }
         }
         val first = schedule.rounds[0]
-        beats(startAt, first.pulseMs, COUNT_IN_BARS * ts.pulsesPerBar)
+        beats(startAt, first.pulseMs, COUNT_IN_BARS * ts.pulsesPerBar, sticks = true)
         for (r in 0 until roundCount) {
             val rt = schedule.rounds[r]
             beats(rt.start, rt.pulseMs, (NOTES_PER_ROUND * rt.cycleMs / rt.pulseMs).roundToInt())
@@ -1110,7 +1137,7 @@ private fun TwoPlayerGame(
         // The far player's half faces them (the computer's half faces the player)
         val bot = players[1].isBot
         PlayerHalf(
-            players[1], now, schedule, surprises, settings.lightEnabled,
+            players[1], now, schedule, gifts[1], settings.lightEnabled,
             onPress = { press(players[1], it) },
             onRelease = { release(players[1], it) },
             onFire = { fire(players[1], it, SystemClock.uptimeMillis()) },
@@ -1122,7 +1149,7 @@ private fun TwoPlayerGame(
         )
         CenterStrip(players, now, schedule, beat, ts, roundCount, tempoChangeAt, onQuit)
         PlayerHalf(
-            players[0], now, schedule, surprises, settings.lightEnabled,
+            players[0], now, schedule, gifts[0], settings.lightEnabled,
             onPress = { press(players[0], it) },
             onRelease = { release(players[0], it) },
             onFire = { fire(players[0], it, SystemClock.uptimeMillis()) },
@@ -1158,7 +1185,7 @@ private fun PlayerHalf(
     p: TwoPlayer,
     now: Long,
     schedule: Schedule,
-    surprises: Array<Surprise?>,
+    gifts: Array<Gift?>,
     lightEnabled: Boolean,
     onPress: (Long) -> Unit,
     onRelease: (Long) -> Unit,
@@ -1320,7 +1347,7 @@ private fun PlayerHalf(
             }
         }
 
-        WaveGraph(p, now, schedule, surprises, fogged, Modifier.fillMaxWidth().height(76.dp))
+        WaveGraph(p, now, schedule, gifts, fogged, Modifier.fillMaxWidth().height(76.dp))
         Spacer(Modifier.height(8.dp))
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1341,7 +1368,7 @@ private fun WaveGraph(
     p: TwoPlayer,
     now: Long,
     schedule: Schedule,
-    surprises: Array<Surprise?>,
+    gifts: Array<Gift?>,
     fogged: Boolean,
     modifier: Modifier
 ) {
@@ -1375,22 +1402,11 @@ private fun WaveGraph(
         val from = k - 4
         val to = (k + 4).coerceAtMost(schedule.total - 1)
         if (!fogged) {
-            // The guide, and before it the count-in's waves (fainter)
-            val countIn = Path()
+            // The guide. There are no waves during the count-in: until the first one slides in
+            // from the right there is only the flat ground line
             val path = Path()
             path.moveTo(0f, low)
-            countIn.moveTo(0f, low)
-            for (n in from..to) {
-                if (n < 0) {
-                    val s = schedule.noteStart(n)
-                    val e = s + schedule.noteMs(n)
-                    if (x(e) < 0f || x(s) > size.width) continue
-                    countIn.lineTo(x(s), low)
-                    countIn.lineTo(x(s), high)
-                    countIn.lineTo(x(e), high)
-                    countIn.lineTo(x(e), low)
-                    continue
-                }
+            for (n in from.coerceAtLeast(0)..to) {
                 val s = schedule.noteStart(n)
                 val e = s + schedule.noteMs(n)
                 if (x(e) < 0f || x(s) > size.width) continue
@@ -1400,16 +1416,16 @@ private fun WaveGraph(
                 path.lineTo(x(e), low)
             }
             path.lineTo(size.width, low)
-            drawPath(countIn, GuideGray.copy(alpha = 0.45f), style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
             drawPath(path, GuideGray, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
 
-            // Surprises still to take, bobbing above their waves
+            // This player's own gifts still to take, bobbing above their waves (a bigger bolt or
+            // star is drawn a little bigger)
             for (n in from.coerceAtLeast(0)..to) {
-                val s = surprises[n] ?: continue
+                val g = gifts[n] ?: continue
                 if (n in p.collectedNotes) continue
                 val c = Offset(x(schedule.noteStart(n) + schedule.noteMs(n) / 2), high - 11.dp.toPx() + 2.dp.toPx() * sin(now / 220f + n))
                 if (c.x < -20f || c.x > size.width + 20f) continue
-                drawSurprise(s, c, 1f, 1f)
+                drawSurprise(g.type, c, if (g.type == Surprise.COIN) 1f else 0.85f + 0.15f * g.tier, 1f)
             }
         }
         // The one just taken flies up and fades
@@ -1425,11 +1441,12 @@ private fun WaveGraph(
         // of the next wave just as it starts (hidden in the Fog)
         drawLine(Ink.copy(alpha = 0.7f), Offset(nowX, 0f), Offset(nowX, size.height), strokeWidth = 1.5.dp.toPx())
         if (!fogged) {
-            val inNoteNow = k < schedule.total && now - schedule.noteStart(k) < schedule.noteMs(k)
-            val markerY: Float? = if (inNoteNow) high else {
+            val inNoteNow = k in 0 until schedule.total && now - schedule.noteStart(k) < schedule.noteMs(k)
+            val markerY: Float? = if (k < -1) null else if (inNoteNow) high else {
                 val next = k + 1
-                if (next >= schedule.total) null else {
-                    val start = schedule.noteStart(k) + schedule.noteMs(k)
+                // Before the first wave the marker only shows for its approach, one rest-length ahead
+                val start = if (k < 0) schedule.noteStart(0) - schedule.noteMs(0) else schedule.noteStart(k) + schedule.noteMs(k)
+                if (next >= schedule.total || now < start) null else {
                     val end = schedule.noteStart(next)
                     val f = ((now - start).toFloat() / (end - start)).coerceIn(0f, 1f)
                     val lift = 0.3f // share of the rest spent lifting
@@ -1495,7 +1512,7 @@ private fun DrawScope.drawSurprise(s: Surprise, c: Offset, scale: Float, alpha: 
 }
 
 /** What the running man looks like at one moment. */
-private enum class ManShape { STAND, AIR, RUN, CLIMB, LEAN_BACK, SLIP }
+private enum class ManShape { STAND, AIR, RUN, CLIMB, LEAN_BACK, SLIP, WAVE, CROUCH }
 
 /**
  * Where the man is ([at]: a time on the wave's timeline; [level]: 0 on top of a wave, 1 down
@@ -1504,7 +1521,17 @@ private enum class ManShape { STAND, AIR, RUN, CLIMB, LEAN_BACK, SLIP }
 private class ManPose(val at: Double, val level: Float, val lift: Float, val tilt: Float, val shape: ManShape, val phase: Float)
 
 private fun manPose(p: TwoPlayer, now: Long): ManPose? {
-    if (p.jumpAt == 0L) return null
+    if (p.jumpAt == 0L) {
+        // Waiting on the ground line under the "now" line, before his first jump
+        val beats = (now - p.waitStart) / p.waitBeatMs
+        if (p.waitBeatMs <= 0.0 || beats < 0.0) return ManPose(now.toDouble(), 1f, 0f, 0f, ManShape.STAND, 0f)
+        if (floor(beats) >= p.waitBeats - 1) {
+            // The last count-in beat, and on until he jumps: crouched, ready
+            return ManPose(now.toDouble(), 1f, 0f, 8f, ManShape.CROUCH, 0f)
+        }
+        val frac = (beats - floor(beats)).toFloat() // one wave and bounce per beat
+        return ManPose(now.toDouble(), 1f, 3f * sin(PI.toFloat() * frac), 0f, ManShape.WAVE, frac)
+    }
     var e = now - p.jumpAt
     val landLevel = if (p.landLow) 1f else 0f
     if (e < JUMP_MS) {
@@ -1548,7 +1575,7 @@ private fun manPose(p: TwoPlayer, now: Long): ManPose? {
  */
 private fun DrawScope.drawRunningMan(p: TwoPlayer, now: Long, x: (Double) -> Float, high: Float, low: Float) {
     val pose = manPose(p, now) ?: return
-    val h = 22.dp.toPx()
+    val h = 22.dp.toPx() * (if (pose.shape == ManShape.CROUCH) 0.82f else 1f)
     val foot = Offset(x(pose.at), high + (low - high) * pose.level - pose.lift.dp.toPx())
     if (foot.x < -h || foot.x > size.width + h) return
     val s = sin(pose.phase * 2f * PI.toFloat())
@@ -1562,6 +1589,10 @@ private fun DrawScope.drawRunningMan(p: TwoPlayer, now: Long, x: (Double) -> Flo
             floatArrayOf(0.12f, -0.14f * abs(s), -0.04f, 0f)
         ManShape.LEAN_BACK -> floatArrayOf(0.32f, -0.64f, 0.28f, -0.58f) to floatArrayOf(-0.12f, 0f, 0.22f, 0f)
         ManShape.SLIP -> floatArrayOf(-0.34f, -0.74f, 0.34f, -0.8f) to floatArrayOf(0.24f, 0f, -0.06f, 0f)
+        // One hand held high and swinging side to side, once per beat
+        ManShape.WAVE -> floatArrayOf(-0.22f, -0.52f, 0.2f + 0.14f * s, -1.02f) to floatArrayOf(-0.17f, 0f, 0.17f, 0f)
+        // Knees bent, hands low and forward: the gather before the jump
+        ManShape.CROUCH -> floatArrayOf(-0.3f, -0.3f, 0.3f, -0.3f) to floatArrayOf(-0.22f, 0f, 0.22f, 0f)
     }
     drawFigure(foot, h, Ink, pose.tilt, arms, legs)
 }
