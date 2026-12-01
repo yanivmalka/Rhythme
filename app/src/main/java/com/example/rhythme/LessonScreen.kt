@@ -9,7 +9,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,7 +28,8 @@ import kotlinx.coroutines.launch
 fun LessonScreen(
     progressManager: ProgressManager,
     onLessonSelected: (Lesson) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onTwoPlayers: () -> Unit = {}
 ) {
     var allProgress by remember { mutableStateOf(progressManager.getAllProgress()) }
     fun refresh() { allProgress = progressManager.getAllProgress() }
@@ -79,6 +82,48 @@ fun LessonScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // First in the list: leave the lessons and play freely
+                item(key = "free_play") {
+                    Card(
+                        onClick = onBack,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                    ) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.TouchApp, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(14.dp))
+                            Column {
+                                Text(stringResource(R.string.free_play_title), fontSize = 20.sp)
+                                Text(
+                                    stringResource(R.string.free_play_desc),
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                // Second: play against a friend on the same phone
+                item(key = "two_players") {
+                    Card(
+                        onClick = onTwoPlayers,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = com.example.rhythme.ui.theme.Gold.copy(alpha = 0.22f))
+                    ) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Groups, contentDescription = null, tint = com.example.rhythme.ui.theme.Gold)
+                            Spacer(Modifier.width(14.dp))
+                            Column {
+                                Text(stringResource(R.string.tp_title), fontSize = 20.sp)
+                                Text(
+                                    stringResource(R.string.tp_card_desc),
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
                 items(LessonCurriculum.lessons, key = { it.id }) { lesson ->
                     val progress = allProgress.find { it.lessonId == lesson.id } ?: LessonProgress(lesson.id)
                     // Swipe either way to reset this lesson (with Undo); untouched lessons can't be swiped
@@ -122,7 +167,7 @@ fun LessonScreen(
                     progressManager.reset()
                     refresh()
                     confirmResetAll = false
-                }) { Text(stringResource(R.string.reset), color = Color(0xFFFF6B6B)) }
+                }) { Text(stringResource(R.string.reset), color = com.example.rhythme.ui.theme.Miss) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmResetAll = false }) { Text(stringResource(R.string.cancel)) }
@@ -137,8 +182,8 @@ private fun ResetBackground() {
         modifier = Modifier
             .fillMaxSize()
             .padding(4.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFFB3261E)),
+            .clip(RoundedCornerShape(24.dp)) // matches the lesson card's corners
+            .background(Color(0xFFC94A56)), // soft coral, not alarm red
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -162,7 +207,9 @@ fun LessonCard(
             .padding(4.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (progress.stars == LessonProgress.MAX_STARS)
-                Color(0.2f, 0.6f, 0.3f, 1f)
+                Color(0xFF0B7A70) // completed: deep teal
+            else if (com.example.rhythme.ui.theme.Palette.light)
+                Color(0xFF2E3750) // the card's text is white: keep the card dark in the light theme too
             else
                 MaterialTheme.colorScheme.surfaceVariant
         )
@@ -186,7 +233,7 @@ fun LessonCard(
                             fontSize = 18.sp,
                             color = Color.White
                         )
-                        lesson.timeSignature?.let { MeterBadge(it) }
+                        lesson.timeSignature?.let { MeterBadge(it, Color.White) }
                     }
                     Text(
                         text = stringResource(lesson.descriptionRes),

@@ -6,6 +6,12 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.DrawerValue
@@ -36,6 +42,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         hapticManager = HapticManager(this)
         audioManager = AudioManager()
+        audioManager.loadSamples(assets) // recordings of the real instruments
         progressManager = ProgressManager(this)
 
         enableEdgeToEdge()
@@ -75,7 +82,18 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         ) {
-                            when (val screen = currentScreen) {
+                            // Screens fade through each other (short, ease-out). Keyed by screen type so a
+                            // lesson change inside the play screen updates in place instead of fading.
+                            AnimatedContent(
+                                targetState = currentScreen,
+                                transitionSpec = {
+                                    fadeIn(tween(SCREEN_FADE_MS, delayMillis = 90, easing = LinearOutSlowInEasing)) togetherWith
+                                        fadeOut(tween(90))
+                                },
+                                contentKey = { it::class },
+                                label = "screen"
+                            ) { screen ->
+                            when (screen) {
                                 is Screen.Play -> {
                                     RhythmPlayScreen(
                                         playSettings,
@@ -92,7 +110,16 @@ class MainActivity : ComponentActivity() {
                                     LessonScreen(
                                         progressManager,
                                         onLessonSelected = { lesson -> goPlay(Screen.Play(lesson)) },
-                                        onBack = { goPlay(Screen.Play(null)) }
+                                        onBack = { goPlay(Screen.Play(null)) },
+                                        onTwoPlayers = { currentScreen = Screen.TwoPlayers }
+                                    )
+                                }
+                                is Screen.TwoPlayers -> {
+                                    TwoPlayerScreen(
+                                        playSettings,
+                                        hapticManager,
+                                        audioManager,
+                                        onBack = { currentScreen = Screen.Lessons }
                                     )
                                 }
                                 is Screen.Menu -> {
@@ -100,10 +127,11 @@ class MainActivity : ComponentActivity() {
                                     when (screen.item) {
                                         MenuItem.PROFILE -> ProfileScreen(playSettings, progressManager, back)
                                         MenuItem.LANGUAGE -> LanguageScreen(back)
-                                        MenuItem.INSTRUMENT -> InstrumentScreen(playSettings, audioManager, back)
+                                        MenuItem.INSTRUMENT -> InstrumentScreen(playSettings, audioManager, hapticManager, back)
                                         MenuItem.ABOUT -> AboutScreen(updates, back)
                                     }
                                 }
+                            }
                             }
                         }
                         UpdatePrompt(updates)
@@ -121,6 +149,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         audioManager.stopTone()
+        audioManager.stopTone2()
         audioManager.stop()
     }
 
@@ -135,5 +164,6 @@ class MainActivity : ComponentActivity() {
 sealed class Screen {
     data class Play(val lesson: Lesson?) : Screen()
     object Lessons : Screen()
+    object TwoPlayers : Screen()
     data class Menu(val item: MenuItem) : Screen()
 }
