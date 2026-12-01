@@ -161,7 +161,7 @@ fun InstrumentScreen(settings: PlaySettings, audioManager: AudioManager, hapticM
     var previewJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun preview() { // short preview of the current instrument and note
         audioManager.instrument = settings.instrument
-        audioManager.frequency = PITCHES_HZ[settings.pitchIndex]
+        audioManager.frequency = settings.baseHz
         audioManager.toneLevel = volumeGain(settings.toneVolume)
         previewJob?.cancel()
         previewJob = scope.launch {
@@ -218,14 +218,14 @@ fun InstrumentScreen(settings: PlaySettings, audioManager: AudioManager, hapticM
                 previewJob = scope.launch {
                     try {
                         for (step in scale.semitones.indices) {
-                            audioManager.frequency = scale.hz(PITCHES_HZ[settings.pitchIndex], step)
+                            audioManager.frequency = scale.hz(settings.baseHz, step)
                             audioManager.strike()
                             audioManager.startTone(0.35f)
                             delay(230)
                         }
                     } finally {
                         audioManager.stopTone()
-                        audioManager.frequency = PITCHES_HZ[settings.pitchIndex]
+                        audioManager.frequency = settings.baseHz
                     }
                 }
             }

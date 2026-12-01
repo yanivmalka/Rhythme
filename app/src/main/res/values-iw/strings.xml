@@ -269,4 +269,10 @@
     <string name="sd_none">בחרו סולם כדי לראות אותו כאן.</string>
     <string name="sd_root_hint">העיגול הזהוב עם הטבעת הוא תו ההתחלה. התו המואר הוא התו שמתנגן עכשיו.</string>
     <string name="sd_guitar_hint">תנוחת יד אחת: כל קו הוא מיתר (מי נמוך למטה), המספרים הם אצבעות, והחצים מראים את הדרך למעלה.</string>
+    <string name="sd_switch_to">הצג %1$s</string>
+    <string name="start_note_title">צליל התחלה</string>
+    <string name="octave_title">אוקטבה</string>
+    <string name="octave_value">%1$d</string>
+    <string name="octave_up">אוקטבה למעלה</string>
+    <string name="octave_down">אוקטבה למטה</string>
 </resources>

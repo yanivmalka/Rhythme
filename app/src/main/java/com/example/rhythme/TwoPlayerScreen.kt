@@ -1915,7 +1915,8 @@ private fun TwoPlayerResults(
     val (a, b) = players
     var showScale by remember { mutableStateOf(false) }
     val scale = players[0].scale
-    if (showScale) ScaleDiagramDialog(scale, startPitch, audio) { showScale = false }
+    var scaleOnGuitar by remember { mutableStateOf(false) }
+    if (showScale) ScaleDiagramDialog(scale, startPitch, audio, guitar = scaleOnGuitar, onGuitarChange = { scaleOnGuitar = it }) { showScale = false }
     val winner = when {
         a.score > b.score -> a
         b.score > a.score -> b

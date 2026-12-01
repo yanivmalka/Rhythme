@@ -273,4 +273,10 @@
     <string name="sd_none">Pick a scale to see it here.</string>
     <string name="sd_root_hint">The gold circle with a ring is the starting note. The lit note is the one playing now.</string>
     <string name="sd_guitar_hint">One hand position: each line is a string (low E at the bottom), the numbers are fingers, the arrows show the way up.</string>
+    <string name="sd_switch_to">Show the %1$s</string>
+    <string name="start_note_title">Starting note</string>
+    <string name="octave_title">Octave</string>
+    <string name="octave_value">%1$d</string>
+    <string name="octave_up">Octave up</string>
+    <string name="octave_down">Octave down</string>
 </resources>

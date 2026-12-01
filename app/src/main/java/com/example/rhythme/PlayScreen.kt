@@ -94,6 +94,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
@@ -112,6 +115,8 @@ import kotlin.math.roundToInt
 // Pitches for the hold tone: C4 major scale up to C5 (names in R.array.pitch_names)
 internal val PITCHES_HZ = doubleArrayOf(261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25)
 internal const val DEFAULT_PITCH = 5 // A4
+/** How far the held note and its scale can move by octaves from the 4th (C2..C6 starting notes). */
+internal val OCTAVE_RANGE = -2..2
 
 private const val GOOD_WINDOW = 0.13f      // +/-13% of target = the 80% accuracy bar in ProgressManager
 private const val ONSET_TOLERANCE = 0.2f   // press within 20% of a beat counts as "on the beat"
@@ -244,6 +249,16 @@ class PlaySettings(private val prefs: SharedPreferences) {
     /** The scale changes by itself every few passes up and down it. */
     private val scaleDiagramState = mutableStateOf(prefs.getBoolean("scale_diagram", true))
     var scaleDiagram: Boolean get() = scaleDiagramState.value; set(v) { scaleDiagramState.value = v; prefs.edit().putBoolean("scale_diagram", v).apply() }
+    /** The scale diagram shows one instrument at a time: the guitar (true) or the piano (false). */
+    private val diagramGuitarState = mutableStateOf(prefs.getBoolean("diagram_guitar", false))
+    var diagramGuitar: Boolean get() = diagramGuitarState.value; set(v) { diagramGuitarState.value = v; prefs.edit().putBoolean("diagram_guitar", v).apply() }
+    /** Octaves up (+) or down (-) from the 4th octave for the held note and its scale, [OCTAVE_RANGE]. */
+    private val octaveState = mutableIntStateOf(prefs.getInt("octave_shift", 0).coerceIn(OCTAVE_RANGE))
+    var octaveShift: Int get() = octaveState.intValue; set(v) { octaveState.intValue = v.coerceIn(OCTAVE_RANGE); prefs.edit().putInt("octave_shift", octaveState.intValue).apply() }
+    /** The starting note's pitch in Hz: the chosen note in the chosen octave. */
+    val baseHz: Double get() = PITCHES_HZ[pitchIndex.coerceIn(PITCHES_HZ.indices)] * Math.pow(2.0, octaveShift.toDouble())
+    /** The octave number shown to the player (C4 = middle C). */
+    val octaveNumber: Int get() = 4 + octaveShift + if (pitchIndex == PITCHES_HZ.lastIndex) 1 else 0
     var scaleAuto: Boolean get() = scaleAutoState.value; set(v) { scaleAutoState.value = v; prefs.edit().putBoolean("scale_auto", v).apply() }
     /** How bright the pad's light gets, 10..100 percent. */
     var lightLevel: Int get() = lightLevelState.intValue; set(v) { lightLevelState.intValue = v; prefs.edit().putInt("light_level", v).apply() }
@@ -447,10 +462,10 @@ fun RhythmPlayScreen(
     val scaleStep = remember { intArrayOf(0) }
     var diagramStep by remember { mutableIntStateOf(-1) } // the note the scale diagram lights
     var showScaleDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(pitchIndex, settings.scale) {
+    LaunchedEffect(pitchIndex, settings.octaveShift, settings.scale) {
         scaleStep[0] = 0
         diagramStep = -1
-        audioManager.frequency = PITCHES_HZ[pitchIndex]
+        audioManager.frequency = settings.baseHz
     }
     // With "change the scale" on, after a few passes up and down (2 to 4, at random) the next
     // note starts a different scale
@@ -467,7 +482,7 @@ fun RhythmPlayScreen(
         }
         val step = scaleStep[0]++
         diagramStep = step
-        return settings.scale.hz(PITCHES_HZ[pitchIndex], step)
+        return settings.scale.hz(settings.baseHz, step)
     }
     LaunchedEffect(settings.instrument) { audioManager.instrument = settings.instrument }
     LaunchedEffect(settings.vibrationStrength) { hapticManager.strength = settings.vibrationStrength / 100f }
@@ -628,7 +643,7 @@ fun RhythmPlayScreen(
                 // Optional, in both modes: a sound where the guide's note ends and its rest begins
                 if (soundEnabled && settings.restSound) scope.launch {
                     delay(noteMs)
-                    if (isPlaying) audioManager.playRestCue(settings.restPitch, volumeGain(settings.restVolume), autoHz = PITCHES_HZ[pitchIndex])
+                    if (isPlaying) audioManager.playRestCue(settings.restPitch, volumeGain(settings.restVolume), autoHz = settings.baseHz)
                 }
                 if (demoMode) {
                     if (vibrationEnabled) hapticManager.cue()
@@ -824,7 +839,6 @@ fun RhythmPlayScreen(
                 if (currentLesson == null) {
                     Text("★ ${settings.freeStars}", fontSize = 14.sp, color = StarGold, maxLines = 1, modifier = Modifier.padding(end = 4.dp))
                 }
-                ScalePicker(settings.scale, settings.scaleAuto, onSelect = { settings.scale = it }, onAuto = { settings.scaleAuto = it })
                 TimeSignaturePicker(timeSignature, onSelect = { settings.timeSignature = it })
                 if (isPlaying && clickVolume < 1f) {
                     Text(
@@ -845,16 +859,42 @@ fun RhythmPlayScreen(
                     .padding(horizontal = 8.dp)
             )
 
+            // Scale, starting note and octave: three small chips, each opening only its own choice
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ScalePicker(settings.scale, settings.scaleAuto, onSelect = { settings.scale = it }, onAuto = { settings.scaleAuto = it })
+                StartNotePicker(pitchIndex, onSelect = { pitchIndex = it })
+                OctaveStepper(
+                    octave = settings.octaveNumber,
+                    canDown = settings.octaveShift > OCTAVE_RANGE.first,
+                    canUp = settings.octaveShift < OCTAVE_RANGE.last,
+                    onDown = { settings.octaveShift -= 1 },
+                    onUp = { settings.octaveShift += 1 }
+                )
+            }
+
             if (settings.scale != Scale.NONE) {
                 ScaleDiagramCard(
                     settings.scale, pitchIndex, diagramStep,
                     visible = settings.scaleDiagram,
+                    guitar = settings.diagramGuitar,
                     onToggle = { settings.scaleDiagram = !settings.scaleDiagram },
+                    onSwitchInstrument = { settings.diagramGuitar = !settings.diagramGuitar },
                     onEnlarge = { showScaleDialog = true }
                 )
             }
             if (showScaleDialog) {
-                ScaleDiagramDialog(settings.scale, pitchIndex, if (soundEnabled) audioManager else null) { showScaleDialog = false }
+                ScaleDiagramDialog(
+                    settings.scale, pitchIndex, if (soundEnabled) audioManager else null,
+                    guitar = settings.diagramGuitar,
+                    onGuitarChange = { settings.diagramGuitar = it },
+                    baseHz = settings.baseHz,
+                    octave = settings.octaveNumber
+                ) { showScaleDialog = false }
             }
 
             // Transport: << - [play/stop] + >>
@@ -1877,6 +1917,75 @@ private fun ScalePicker(selected: Scale, auto: Boolean, onSelect: (Scale) -> Uni
                 onClick = { onAuto(!auto) }
             )
         }
+    }
+}
+
+/** The starting note: a chip with its name; tap to pick another (only the notes, nothing else). */
+@Composable
+private fun StartNotePicker(selected: Int, onSelect: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val names = stringArrayResource(R.array.pitch_names)
+    val label = stringResource(R.string.start_note_title)
+    Box(Modifier.padding(start = 8.dp)) {
+        Text(
+            names.getOrElse(selected) { "" },
+            fontSize = 14.sp,
+            maxLines = 1,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .border(1.dp, Ink.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                .clickable { open = true }
+                .semantics { contentDescription = label }
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            // C..B; the high C of the settings list is the same note one octave up (use the octave chip)
+            names.take(PITCHES_HZ.size - 1).forEachIndexed { i, name ->
+                DropdownMenuItem(
+                    text = { Text(name, fontSize = 18.sp, color = if (i == selected) MaterialTheme.colorScheme.primary else Color.Unspecified) },
+                    onClick = { open = false; onSelect(i) }
+                )
+            }
+        }
+    }
+}
+
+/** The octave: "▾ 4 ▴" — the arrows move the starting note and its scale an octave down or up. */
+@Composable
+private fun OctaveStepper(octave: Int, canDown: Boolean, canUp: Boolean, onDown: () -> Unit, onUp: () -> Unit) {
+    val label = stringResource(R.string.octave_title)
+    val off = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .padding(start = 8.dp)
+            .border(1.dp, Ink.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+            .semantics { contentDescription = label }
+    ) {
+        Icon(
+            Icons.Filled.KeyboardArrowDown,
+            contentDescription = stringResource(R.string.octave_down),
+            tint = if (canDown) MaterialTheme.colorScheme.onSurface else off,
+            modifier = Modifier
+                .clickable(enabled = canDown, onClick = onDown)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .size(20.dp)
+        )
+        Text(
+            stringResource(R.string.octave_value, octave),
+            fontSize = 14.sp,
+            maxLines = 1,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Icon(
+            Icons.Filled.KeyboardArrowUp,
+            contentDescription = stringResource(R.string.octave_up),
+            tint = if (canUp) MaterialTheme.colorScheme.onSurface else off,
+            modifier = Modifier
+                .clickable(enabled = canUp, onClick = onUp)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+                .size(20.dp)
+        )
     }
 }
 

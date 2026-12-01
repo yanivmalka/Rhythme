@@ -4,7 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,6 +19,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -34,6 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -179,37 +185,63 @@ private fun DrawScope.drawNoteDot(
 
 private val OPEN_STRINGS = intArrayOf(0, 5, 10, 15, 19, 24) // pitch of each open string above the low E
 private val STRING_NAMES = arrayOf("E", "A", "D", "G", "B", "e")
-private const val WINDOW_FRETS = 4
 
 private class FretNote(val string: Int, val fret: Int, val pitch: Int, val finger: Int)
 
-private class GuitarPosition(val firstFret: Int, val rootPitch: Int, val notes: List<FretNote>)
+/** [firstFret]..[lastFret] are the frets drawn (open strings sit left of the nut when firstFret is 1). */
+private class GuitarPosition(val firstFret: Int, val lastFret: Int, val rootPitch: Int, val notes: List<FretNote>)
 
 /**
- * One hand position: the index finger one fret below the starting note's fret on the low E string,
- * four frets wide (fingers 1 to 4), so most strings carry two or three scale notes. Open strings
- * show when the position sits at the nut.
+ * One hand position that holds every note of the scale, from the starting note on the low E string
+ * up one octave. It tries a 4-fret window first (one finger per fret), then 5 and 6 frets (a
+ * stretch), each placed as close as it can to "index finger one fret below the starting note".
+ * Each note goes on the lowest string that reaches it inside the window, so the way up moves
+ * across the strings. (Before, the window was always 4 frets from one below the root, so notes a
+ * minor third or a minor sixth up — minor and blues scales — fell outside it and were not shown.)
  */
 private fun guitarPosition(scale: Scale, pitchIndex: Int): GuitarPosition {
     val rootPc = rootOf(pitchIndex) % 12
     val rootFret = ((rootPc - 4) % 12 + 12) % 12 // the starting note on the low E string
-    val first = (rootFret - 1).coerceAtLeast(1)
-    val pcs = scale.semitones.map { (rootPc + it) % 12 }.toSet()
-    val out = ArrayList<FretNote>()
-    for (s in OPEN_STRINGS.indices) {
-        val openPc = (4 + OPEN_STRINGS[s]) % 12
-        val frets = ArrayList<Int>()
-        if (first == 1) frets.add(0)
-        for (f in first until first + WINDOW_FRETS) frets.add(f)
-        for (f in frets) {
-            val pitch = OPEN_STRINGS[s] + f
-            if (pitch > rootFret + 12) continue
-            if ((openPc + f) % 12 !in pcs) continue
-            if (out.any { it.pitch == pitch }) continue // the same sound on a higher string
-            out.add(FretNote(s, f, pitch, if (f == 0) 0 else f - first + 1))
+    val targets = scale.semitones.map { rootFret + it }.distinct().sorted()
+
+    fun place(lo: Int, hi: Int): List<FretNote>? {
+        val out = ArrayList<FretNote>()
+        var s = 0
+        for (pitch in targets) {
+            var placed = false
+            while (s < OPEN_STRINGS.size) {
+                val f = pitch - OPEN_STRINGS[s]
+                if (f < lo) return null // the next string would be lower still: no way to reach it here
+                if (f <= hi) { out.add(FretNote(s, f, pitch, 0)); placed = true; break }
+                s++
+            }
+            if (!placed) return null
+        }
+        return out
+    }
+
+    for (width in 4..6) {
+        val starts = (rootFret - width + 1..rootFret).filter { it >= 0 }.sortedBy { kotlin.math.abs(it - (rootFret - 1)) }
+        for (lo in starts) {
+            val hi = lo + width - 1
+            val notes = place(lo, hi) ?: continue
+            val first = lo.coerceAtLeast(1)
+            val last = maxOf(hi, first + 3)
+            val withFingers = notes.map { n ->
+                FretNote(n.string, n.fret, n.pitch, if (n.fret == 0) 0 else (n.fret - first + 1).coerceIn(1, 4))
+            }
+            return GuitarPosition(first, last, rootFret, withFingers)
         }
     }
-    return GuitarPosition(first, rootFret, out)
+    // Never expected; still show every note, each on the lowest string that has it
+    val notes = targets.map { p ->
+        val s = OPEN_STRINGS.indices.last { OPEN_STRINGS[it] <= p }
+        FretNote(s, p - OPEN_STRINGS[s], p, 0)
+    }
+    val fretted = notes.map { it.fret }.filter { it > 0 }
+    val first = (fretted.minOrNull() ?: 1).coerceAtLeast(1)
+    val last = maxOf(fretted.maxOrNull() ?: first, first + 3)
+    return GuitarPosition(first, last, rootFret, notes)
 }
 
 /**
@@ -237,31 +269,32 @@ internal fun GuitarDiagram(
             val topPad = size.height * 0.14f
             val rowH = (size.height - topPad) / 6f
             val x0 = labelW + (size.width - labelW) * 0.14f // room left of the nut for open strings
-            val fw = (size.width - x0 - 4f) / WINDOW_FRETS
+            val fretCount = pos.lastFret - pos.firstFret + 1
+            val fw = (size.width - x0 - 4f) / fretCount
             fun yOf(s: Int) = topPad + (5 - s) * rowH + rowH / 2f
             fun xOf(f: Int) = if (f == 0) x0 - fw * 0.38f else x0 + (f - pos.firstFret + 0.5f) * fw
             val small = (rowH * 0.55f / (density)).coerceIn(6f, 12f)
             val tiny = TextStyle(color = ink, fontSize = small.sp)
 
             // Frets (vertical) and strings (horizontal)
-            for (k in 0..WINDOW_FRETS) {
+            for (k in 0..fretCount) {
                 val x = x0 + k * fw
                 val nut = k == 0 && pos.firstFret == 1
                 drawLine(if (nut) ink else faint, Offset(x, topPad + rowH / 2f), Offset(x, topPad + rowH * 5.5f), strokeWidth = if (nut) 5f else 2f)
             }
             for (s in 0 until 6) {
-                drawLine(ink.copy(alpha = 0.8f), Offset(x0, yOf(s)), Offset(x0 + WINDOW_FRETS * fw, yOf(s)), strokeWidth = 1.5f + (5 - s) * 0.5f)
+                drawLine(ink.copy(alpha = 0.8f), Offset(x0, yOf(s)), Offset(x0 + fretCount * fw, yOf(s)), strokeWidth = 1.5f + (5 - s) * 0.5f)
                 val t = measurer.measure(STRING_NAMES[s], tiny)
                 drawText(t, topLeft = Offset(labelW / 2f - t.size.width / 2f, yOf(s) - t.size.height / 2f))
             }
             // Fret numbers on top
-            for (i in 0 until WINDOW_FRETS) {
+            for (i in 0 until fretCount) {
                 val t = measurer.measure((pos.firstFret + i).toString(), tiny)
                 drawText(t, topLeft = Offset(x0 + (i + 0.5f) * fw - t.size.width / 2f, 0f))
             }
 
             // The way up: arrows from each note to the next one on another string
-            val ascending = pos.notes.filter { it.pitch >= pos.rootPitch }.sortedBy { it.pitch }
+            val ascending = pos.notes.sortedBy { it.pitch }
             val r = minOf(rowH, fw) * 0.36f
             for (i in 0 until ascending.size - 1) {
                 val a = ascending[i]
@@ -308,27 +341,27 @@ private fun DrawScope.drawArrow(from: Offset, to: Offset, gap: Float, color: Col
 
 // ------------------------------------------------------------------ Small card (in the game)
 
-/** The small diagram under the tempo row: piano and guitar side by side, with hide and enlarge buttons. */
+/**
+ * The small diagram under the scale row: one instrument at a time (piano or guitar), with a small
+ * button that switches between them, and enlarge / hide buttons.
+ */
 @Composable
 internal fun ScaleDiagramCard(
     scale: Scale,
     pitchIndex: Int,
     step: Int,
     visible: Boolean,
+    guitar: Boolean,
     onToggle: () -> Unit,
+    onSwitchInstrument: () -> Unit,
     onEnlarge: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val current = if (step >= 0) scale.semitones[scale.indexAt(step)] else null
     Column(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.sd_title) + " · " + noteName(rootOf(pitchIndex)) + " " + stringResource(scale.nameRes),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier.weight(1f)
-            )
+            InstrumentSwitch(guitar, onSwitchInstrument)
+            Spacer(Modifier.weight(1f))
             if (visible) {
                 IconButton(onClick = onEnlarge, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.sd_enlarge), modifier = Modifier.size(16.dp))
@@ -345,11 +378,31 @@ internal fun ScaleDiagramCard(
             )
         }
         if (visible) {
-            Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PianoDiagram(scale, pitchIndex, current, showNames = false, modifier = Modifier.weight(1f).height(72.dp))
-                GuitarDiagram(scale, pitchIndex, current, showNames = false, modifier = Modifier.weight(1f).height(72.dp))
+            if (guitar) {
+                GuitarDiagram(scale, pitchIndex, current, showNames = false, modifier = Modifier.fillMaxWidth().padding(top = 2.dp).height(84.dp))
+            } else {
+                PianoDiagram(scale, pitchIndex, current, showNames = false, modifier = Modifier.fillMaxWidth().padding(top = 2.dp).height(72.dp))
             }
         }
+    }
+}
+
+/** Small pill: the instrument shown now and a swap arrow; a tap shows the other one. */
+@Composable
+private fun InstrumentSwitch(guitar: Boolean, onSwitch: () -> Unit) {
+    val other = stringResource(if (guitar) R.string.sd_piano else R.string.sd_guitar)
+    val desc = stringResource(R.string.sd_switch_to, other)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .border(1.dp, Gold.copy(alpha = 0.6f), RoundedCornerShape(50))
+            .clickable(onClick = onSwitch)
+            .semantics { contentDescription = desc }
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(stringResource(if (guitar) R.string.sd_guitar else R.string.sd_piano), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+        Icon(Icons.Filled.SwapHoriz, contentDescription = null, tint = Gold, modifier = Modifier.padding(start = 4.dp).size(16.dp))
     }
 }
 
@@ -372,6 +425,10 @@ internal fun ScaleDiagramDialog(
     scale: Scale,
     pitchIndex: Int,
     audio: AudioManager?,
+    guitar: Boolean = false,
+    onGuitarChange: (Boolean) -> Unit = {},
+    baseHz: Double = PITCHES_HZ[pitchIndex.coerceIn(PITCHES_HZ.indices)],
+    octave: Int? = null,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -391,7 +448,7 @@ internal fun ScaleDiagramDialog(
                 for (i in 0 until steps) {
                     litStep = i
                     if (audio != null) {
-                        audio.frequency = scale.hz(PITCHES_HZ[pitchIndex.coerceIn(PITCHES_HZ.indices)], i)
+                        audio.frequency = scale.hz(baseHz, i)
                         audio.startTone(0.4f)
                     }
                     delay(650)
@@ -411,7 +468,7 @@ internal fun ScaleDiagramDialog(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        noteName(rootOf(pitchIndex)) + " " + stringResource(scale.nameRes),
+                        noteName(rootOf(pitchIndex)) + (octave?.toString() ?: "") + " " + stringResource(scale.nameRes),
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
@@ -425,15 +482,21 @@ internal fun ScaleDiagramDialog(
                 } else {
                     val current = if (litStep >= 0) scale.semitones[litStep.coerceIn(0, steps - 1)] else null
                     Text(stringResource(R.string.sd_root_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // One instrument at a time, the same one the small card shows
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = names, onClick = { names = true }, label = { Text(stringResource(R.string.sd_names)) })
-                        FilterChip(selected = !names, onClick = { names = false }, label = { Text(stringResource(R.string.sd_fingers)) })
+                        FilterChip(selected = !guitar, onClick = { onGuitarChange(false) }, label = { Text(stringResource(R.string.sd_piano)) })
+                        FilterChip(selected = guitar, onClick = { onGuitarChange(true) }, label = { Text(stringResource(R.string.sd_guitar)) })
                     }
-                    Text(stringResource(R.string.sd_piano), fontWeight = FontWeight.SemiBold)
-                    PianoDiagram(scale, pitchIndex, current, showNames = true, modifier = Modifier.fillMaxWidth().height(130.dp))
-                    Text(stringResource(R.string.sd_guitar), fontWeight = FontWeight.SemiBold)
-                    GuitarDiagram(scale, pitchIndex, current, showNames = names, modifier = Modifier.fillMaxWidth().height(190.dp))
-                    Text(stringResource(R.string.sd_guitar_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (guitar) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = names, onClick = { names = true }, label = { Text(stringResource(R.string.sd_names)) })
+                            FilterChip(selected = !names, onClick = { names = false }, label = { Text(stringResource(R.string.sd_fingers)) })
+                        }
+                        GuitarDiagram(scale, pitchIndex, current, showNames = names, modifier = Modifier.fillMaxWidth().height(190.dp))
+                        Text(stringResource(R.string.sd_guitar_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        PianoDiagram(scale, pitchIndex, current, showNames = true, modifier = Modifier.fillMaxWidth().height(130.dp))
+                    }
                     Button(onClick = { playing = !playing }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                         Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
                         Text(stringResource(if (playing) R.string.sd_stop else R.string.sd_play), modifier = Modifier.padding(start = 8.dp))
