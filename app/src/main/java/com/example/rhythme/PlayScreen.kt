@@ -242,6 +242,8 @@ class PlaySettings(private val prefs: SharedPreferences) {
     var restPitch: Int get() = restPitchState.intValue; set(v) { restPitchState.intValue = v; prefs.edit().putInt("rest_pitch", v).apply() }
     var touchPitch: Int get() = touchPitchState.intValue; set(v) { touchPitchState.intValue = v; prefs.edit().putInt("touch_pitch", v).apply() }
     /** The scale changes by itself every few passes up and down it. */
+    private val scaleDiagramState = mutableStateOf(prefs.getBoolean("scale_diagram", true))
+    var scaleDiagram: Boolean get() = scaleDiagramState.value; set(v) { scaleDiagramState.value = v; prefs.edit().putBoolean("scale_diagram", v).apply() }
     var scaleAuto: Boolean get() = scaleAutoState.value; set(v) { scaleAutoState.value = v; prefs.edit().putBoolean("scale_auto", v).apply() }
     /** How bright the pad's light gets, 10..100 percent. */
     var lightLevel: Int get() = lightLevelState.intValue; set(v) { lightLevelState.intValue = v; prefs.edit().putInt("light_level", v).apply() }
@@ -443,8 +445,11 @@ fun RhythmPlayScreen(
 
     // Each new note takes the next step of the chosen scale (or stays on the one note)
     val scaleStep = remember { intArrayOf(0) }
+    var diagramStep by remember { mutableIntStateOf(-1) } // the note the scale diagram lights
+    var showScaleDialog by remember { mutableStateOf(false) }
     LaunchedEffect(pitchIndex, settings.scale) {
         scaleStep[0] = 0
+        diagramStep = -1
         audioManager.frequency = PITCHES_HZ[pitchIndex]
     }
     // With "change the scale" on, after a few passes up and down (2 to 4, at random) the next
@@ -460,7 +465,9 @@ fun RhythmPlayScreen(
                 scalePasses[0] = kotlin.random.Random.nextInt(2, 5)
             }
         }
-        return settings.scale.hz(PITCHES_HZ[pitchIndex], scaleStep[0]++)
+        val step = scaleStep[0]++
+        diagramStep = step
+        return settings.scale.hz(PITCHES_HZ[pitchIndex], step)
     }
     LaunchedEffect(settings.instrument) { audioManager.instrument = settings.instrument }
     LaunchedEffect(settings.vibrationStrength) { hapticManager.strength = settings.vibrationStrength / 100f }
@@ -837,6 +844,18 @@ fun RhythmPlayScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
             )
+
+            if (settings.scale != Scale.NONE) {
+                ScaleDiagramCard(
+                    settings.scale, pitchIndex, diagramStep,
+                    visible = settings.scaleDiagram,
+                    onToggle = { settings.scaleDiagram = !settings.scaleDiagram },
+                    onEnlarge = { showScaleDialog = true }
+                )
+            }
+            if (showScaleDialog) {
+                ScaleDiagramDialog(settings.scale, pitchIndex, if (soundEnabled) audioManager else null) { showScaleDialog = false }
+            }
 
             // Transport: << - [play/stop] + >>
             TransportRow(

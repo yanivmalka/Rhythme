@@ -259,4 +259,18 @@
     <string name="scale_auto">Change the scale every few rounds</string>
     <string name="free_streak">%1$d in a row!</string>
     <string name="pitch_auto">Auto (in harmony)</string>
+    <string name="sd_title">Scale diagram</string>
+    <string name="sd_show">Show</string>
+    <string name="sd_hide">Hide</string>
+    <string name="sd_enlarge">Enlarge</string>
+    <string name="sd_close">Close</string>
+    <string name="sd_piano">Piano</string>
+    <string name="sd_guitar">Guitar</string>
+    <string name="sd_names">Note names</string>
+    <string name="sd_fingers">Fingers</string>
+    <string name="sd_play">Play slowly</string>
+    <string name="sd_stop">Stop</string>
+    <string name="sd_none">Pick a scale to see it here.</string>
+    <string name="sd_root_hint">The gold circle with a ring is the starting note. The lit note is the one playing now.</string>
+    <string name="sd_guitar_hint">One hand position: each line is a string (low E at the bottom), the numbers are fingers, the arrows show the way up.</string>
 </resources>

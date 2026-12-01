@@ -255,4 +255,18 @@
     <string name="scale_auto">החלפת סולם כל כמה סבבים</string>
     <string name="free_streak">%1$d ברצף!</string>
     <string name="pitch_auto">אוטומטי (בהרמוניה)</string>
+    <string name="sd_title">תרשים הסולם</string>
+    <string name="sd_show">הצג</string>
+    <string name="sd_hide">הסתר</string>
+    <string name="sd_enlarge">הגדל</string>
+    <string name="sd_close">סגור</string>
+    <string name="sd_piano">פסנתר</string>
+    <string name="sd_guitar">גיטרה</string>
+    <string name="sd_names">שמות תווים</string>
+    <string name="sd_fingers">אצבעות</string>
+    <string name="sd_play">נגן לאט</string>
+    <string name="sd_stop">עצור</string>
+    <string name="sd_none">בחרו סולם כדי לראות אותו כאן.</string>
+    <string name="sd_root_hint">העיגול הזהוב עם הטבעת הוא תו ההתחלה. התו המואר הוא התו שמתנגן עכשיו.</string>
+    <string name="sd_guitar_hint">תנוחת יד אחת: כל קו הוא מיתר (מי נמוך למטה), המספרים הם אצבעות, והחצים מראים את הדרך למעלה.</string>
 </resources>

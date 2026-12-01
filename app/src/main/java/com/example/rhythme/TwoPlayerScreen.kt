@@ -528,7 +528,7 @@ fun TwoPlayerScreen(
             )
         }
         Stage.RESULTS -> TwoPlayerResults(
-            players, rounds,
+            players, rounds, startPitch, if (settings.soundEnabled) audioManager else null,
             onRematch = { startMatch() },
             onSetup = { stage = Stage.SETUP },
             onDone = onBack
@@ -1906,11 +1906,16 @@ private fun improvementOf(p: TwoPlayer, rounds: Int): Improvement? {
 private fun TwoPlayerResults(
     players: List<TwoPlayer>,
     rounds: Int,
+    startPitch: Int,
+    audio: AudioManager?,
     onRematch: () -> Unit,
     onSetup: () -> Unit,
     onDone: () -> Unit
 ) {
     val (a, b) = players
+    var showScale by remember { mutableStateOf(false) }
+    val scale = players[0].scale
+    if (showScale) ScaleDiagramDialog(scale, startPitch, audio) { showScale = false }
     val winner = when {
         a.score > b.score -> a
         b.score > a.score -> b
@@ -1981,6 +1986,9 @@ private fun TwoPlayerResults(
                 .padding(top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (scale != Scale.NONE) {
+                OutlinedButton(onClick = { showScale = true }, modifier = Modifier.weight(1f).height(48.dp)) { Text(stringResource(R.string.sd_title)) }
+            }
             OutlinedButton(onClick = onSetup, modifier = Modifier.weight(1f).height(48.dp)) { Text(stringResource(R.string.tp_change)) }
             TextButton(onClick = onDone, modifier = Modifier.weight(1f).height(48.dp)) { Text(stringResource(R.string.tp_done)) }
         }
