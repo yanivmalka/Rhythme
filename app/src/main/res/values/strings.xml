@@ -41,6 +41,8 @@
     <string name="cd_stop">Stop beat</string>
     <string name="cd_tempo_prev">Previous tempo mark</string>
     <string name="cd_tempo_next">Next tempo mark</string>
+    <string name="cd_tempo_slider">Tempo: open the slider</string>
+    <string name="tempo_slider_hint">Drag: any tempo. The name flashes on a tempo mark.</string>
     <string name="cd_tempo_minus">Slower</string>
     <string name="cd_tempo_plus">Faster</string>
     <string name="beat_level">Beat %1$d%%</string>

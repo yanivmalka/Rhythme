@@ -39,6 +39,8 @@
     <string name="cd_stop">עצירת פעמה</string>
     <string name="cd_tempo_prev">סימון הקצב הקודם</string>
     <string name="cd_tempo_next">סימון הקצב הבא</string>
+    <string name="cd_tempo_slider">קצב: פתיחת הסליידר</string>
+    <string name="tempo_slider_hint">גרירה: כל קצב. השם מהבהב בהגעה לסימון קצב.</string>
     <string name="cd_tempo_minus">לאט יותר</string>
     <string name="cd_tempo_plus">מהר יותר</string>
     <string name="beat_level">פעמה %1$d%%</string>

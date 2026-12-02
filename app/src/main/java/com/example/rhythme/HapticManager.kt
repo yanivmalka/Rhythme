@@ -67,6 +67,25 @@ class HapticManager(context: Context) {
     }
 
     /**
+     * Imitate mode: the player's own press, the same two light taps, then one steady even buzz for
+     * as long as the finger stays down (until [endHold]). Steady, unlike the swelling "you lead" hold.
+     */
+    fun touchAndHold() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val tap = if (hasAmplitudeControl) scaled(230) else 255
+        val steady = if (hasAmplitudeControl) scaled(150) else 255
+        holdActive = true // the guide's taps don't break into it
+        vibrator.cancel()
+        vibrator.vibrate(
+            VibrationEffect.createWaveform(
+                longArrayOf(0, 28, 40, 1000),
+                intArrayOf(0, tap, 0, steady),
+                3 // the last, steady part repeats until release
+            )
+        )
+    }
+
+    /**
      * Plays a hold as one looping waveform, so timing doesn't depend on the UI thread. Every cycle
      * of [cycleMs] (the note's length) starts weak and ends strong, then starts over: the same
      * cycle as the ring, the pad's fill and the tone. Motors without amplitude control pulse

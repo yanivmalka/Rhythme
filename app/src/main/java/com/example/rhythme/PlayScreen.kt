@@ -54,6 +54,8 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.ui.text.drawText
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VolumeMute
 import androidx.compose.material.icons.filled.VolumeOff
@@ -128,6 +130,7 @@ internal val OCTAVE_RANGE = -2..2
 private const val GOOD_WINDOW = 0.13f      // +/-13% of target = the 80% accuracy bar in ProgressManager
 private const val ONSET_TOLERANCE = 0.2f   // press within 20% of a beat counts as "on the beat"
 private const val TEMPO_SETTLE_MS = 500L   // tempo controls apply once they rest this long
+private const val CHANGE_LEAD_MS = 450L    // after a change of tempo or note: the change sound, then beat 1
 private const val IDLE_RESET_MS = 10_000L  // idle this long: hint and full beat come back
 private const val HOLDS_TO_HIDE_HINT = 2
 private const val MIN_HOLD_MS = 60L        // shorter presses are treated as accidental
@@ -519,6 +522,7 @@ fun RhythmPlayScreen(
     var showScaleDialog by remember { mutableStateOf(false) }
     var restOpen by remember { mutableStateOf(false) } // the row of rests under the note row
     var graphMenu by remember { mutableStateOf(false) }
+    var tempoOpen by remember { mutableStateOf(false) } // the vertical tempo slider
     // Showing the piano or the guitar also plays that instrument; picking one of them as the
     // sound shows it on the diagram
     fun showGuitar(guitar: Boolean) {
@@ -603,6 +607,88 @@ fun RhythmPlayScreen(
         beatRestart++
         lastActivityAt = t
     }
+
+    // A change of tempo or note: everything stops and the score starts over. While a finger drags
+    // the value (pad joystick, tempo slider) the graph stands still and shows the new rhythm across
+    // its whole width; on release the music starts again on beat 1, after a short "change" sound.
+    var previewWindowMs by remember { mutableLongStateOf(0L) } // the graph's width frozen at the drag's start
+    val adjustFrom = remember { longArrayOf(0L, 0L) } // tempo and note length when the drag began
+    /** The note and rest as set right now (not as of the last composition). */
+    fun liveNoteMs() = (lesson?.targetNoteLength ?: settings.freeNote).durationMs(playBpm)
+    fun liveRestMs() = (settings.restNote ?: lesson?.targetNoteLength ?: settings.freeNote).durationMs(playBpm)
+    // What the guide was last set up for, so one change starts over once only
+    val rhythmSetup = remember { arrayOf<Any>(listOf(playBpm.toLong(), targetMs, restMs, timeSignature)) }
+    fun clearScore() {
+        lastResult = null
+        history.clear()
+        sessionHolds = 0
+        sessionAccuracy = 0f
+        freeStreak = 0
+        freeLevel = 0
+    }
+    /** Rising notes = faster / longer, falling = slower / shorter, from the scale's root. */
+    fun playChangeSound(dir: Int) {
+        if (!settings.soundEnabled) return
+        var root = settings.baseHz
+        while (root < 392.0) root *= 2.0
+        val up = doubleArrayOf(root, root * 1.25, root * 1.5, root * 2.0)
+        val notes = when {
+            dir > 0 -> up
+            dir < 0 -> up.reversedArray()
+            else -> doubleArrayOf(root, root * 1.5, root)
+        }
+        audioManager.playChime(notes, gapMs = 55, level = 0.2 * volumeGain(settings.toneVolume).coerceAtLeast(0.5f))
+    }
+    /** Old wave and presses gone, score cleared, then (if [play]) a change sound and beat 1 a moment later. */
+    fun restartAfterChange(dir: Int, play: Boolean) {
+        audioManager.stopTone()
+        audioManager.stopTone2()
+        anchors.clear()
+        presses.clear()
+        runner.reset()
+        restStartedAt = 0L
+        clearScore()
+        val noteMs = liveNoteMs()
+        val rMs = liveRestMs()
+        rhythmSetup[0] = listOf(playBpm.toLong(), noteMs, rMs, settings.timeSignature)
+        if (!play) return
+        val t = SystemClock.uptimeMillis()
+        playChangeSound(dir)
+        val start = t + maxOf(CHANGE_LEAD_MS, settings.timeSignature.pulseMs(playBpm).toLong())
+        if (!isPlaying) startPlaying(start) else {
+            setAnchor(GuideAnchor(start, noteMs, rMs))
+            lastActivityAt = t
+        }
+        beatInBar = -1
+        lastBeatAt = 0L
+        beatStartAt = start
+        beatRestart++
+    }
+    /** A finger starts dragging the tempo or the note: all quiet, the graph holds still. */
+    fun beginAdjust() {
+        if (adjusting) return
+        adjusting = true
+        previewWindowMs = currentWindowMs
+        adjustFrom[0] = playBpm.toLong()
+        adjustFrom[1] = liveNoteMs()
+        isHolding = false
+        hapticManager.stop()
+        restartAfterChange(0, play = false)
+        beatInBar = -1
+        lastBeatAt = 0L
+    }
+    /** The finger lifts: the new rhythm plays from beat 1. */
+    fun endAdjust() {
+        if (!adjusting) return
+        adjusting = false
+        previewWindowMs = 0L
+        val dir = when {
+            playBpm.toLong() != adjustFrom[0] -> if (playBpm > adjustFrom[0]) 1 else -1
+            liveNoteMs() != adjustFrom[1] -> if (liveNoteMs() > adjustFrom[1]) 1 else -1
+            else -> 0
+        }
+        restartAfterChange(dir, play = true)
+    }
     LaunchedEffect(settings.instrument) { audioManager.instrument = settings.instrument }
     // An aid that no longer fades comes back in full
     Aid.entries.forEach { a ->
@@ -628,8 +714,8 @@ fun RhythmPlayScreen(
     // Beat clock: scheduled on absolute times so it never drifts
     LaunchedEffect(isPlaying) { if (!isPlaying) beatInBar = -1 } // next start begins on beat 1
     LaunchedEffect(timeSignature) { beatInBar = -1 }
-    LaunchedEffect(isPlaying, playBpm, timeSignature, beatRestart) {
-        if (!isPlaying) return@LaunchedEffect
+    LaunchedEffect(isPlaying, playBpm, timeSignature, beatRestart, adjusting) {
+        if (!isPlaying || adjusting) return@LaunchedEffect // a change being dragged: the beat waits for the release
         val interval = timeSignature.pulseMs(playBpm)
         val now = SystemClock.uptimeMillis()
         // Continue the pulse across tempo changes instead of restarting it; after a new start from
@@ -746,7 +832,21 @@ fun RhythmPlayScreen(
         val setup = playBpm to timeSignature
         val beatRestarted = beatSetup[0] != setup
         beatSetup[0] = setup
-        if (!isPlaying) return@LaunchedEffect
+        // A new tempo, note, rest or meter (by a button or a chip): the score starts over and, while
+        // playing, so does the music, from beat 1 after the change sound. Being dragged: on release.
+        val rhythm = listOf(playBpm.toLong(), targetMs, restMs, timeSignature)
+        @Suppress("UNCHECKED_CAST") val before = rhythmSetup[0] as List<Any>
+        if (rhythm != before) {
+            if (adjusting) return@LaunchedEffect
+            val dir = when {
+                playBpm.toLong() != before[0] -> if (playBpm > before[0] as Long) 1 else -1
+                targetMs != before[1] -> if (targetMs > before[1] as Long) 1 else -1
+                else -> 0
+            }
+            restartAfterChange(dir, play = isPlaying)
+            return@LaunchedEffect
+        }
+        if (!isPlaying || adjusting) return@LaunchedEffect
         val t = SystemClock.uptimeMillis()
         lastActivityAt = t
         val nextBeat = (lastBeatAt + timeSignature.pulseMs(playBpm)).toLong()
@@ -763,8 +863,8 @@ fun RhythmPlayScreen(
     // demo mode the app also plays it: the opposite of the hold feedback, one short cue
     // (vibration, tone, flash) exactly where each note starts, and nothing in between.
     val newestAnchor = anchors.lastOrNull()
-    LaunchedEffect(newestAnchor, isPlaying) {
-        if (newestAnchor == null || !isPlaying) { // Stop silences the guide at once
+    LaunchedEffect(newestAnchor, isPlaying, adjusting) {
+        if (newestAnchor == null || !isPlaying || adjusting) { // Stop (or a change being dragged) silences the guide at once
             guideRunning = false
             return@LaunchedEffect
         }
@@ -993,12 +1093,29 @@ fun RhythmPlayScreen(
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // The tempo's dot: a tap opens a vertical slider for any tempo (the text opens it too)
+                Box {
+                    TempoDot(bpm = pendingBpm, open = tempoOpen, onClick = { tempoOpen = !tempoOpen })
+                    if (tempoOpen) {
+                        TempoSliderPopup(
+                            bpm = pendingBpm,
+                            onDragStart = { beginAdjust() },
+                            onChange = { pendingBpm = it; playBpm = it },
+                            onDragEnd = { endAdjust() },
+                            onMark = { if (vibrationEnabled) hapticManager.tick(2) },
+                            onDismiss = { tempoOpen = false }
+                        )
+                    }
+                }
                 Text(
                     stringResource(R.string.bpm_label, pendingBpm) + "  ·  " + Tempo.nameFor(pendingBpm),
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { tempoOpen = true }
+                        .padding(start = 8.dp, top = 6.dp, bottom = 6.dp)
                 )
                 if (currentLesson == null) {
                     Text("★ ${settings.freeStars}", fontSize = 14.sp, color = StarGold, maxLines = 1, modifier = Modifier.padding(end = 4.dp))
@@ -1022,15 +1139,6 @@ fun RhythmPlayScreen(
                     )
                 }
             }
-            Slider(
-                value = pendingBpm.toFloat(),
-                onValueChange = { pendingBpm = it.roundToInt() },
-                onValueChangeFinished = { playBpm = pendingBpm }, // released: apply right away
-                valueRange = Tempo.MIN.toFloat()..Tempo.MAX.toFloat(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-            )
 
             // Scale, starting note and octave chips (a tap moves to the next one, a long press opens the
             // choice), then the diagram's own buttons on the same row: piano/guitar, enlarge, hide
@@ -1195,7 +1303,11 @@ fun RhythmPlayScreen(
                                         audioManager.frequency2 = audioManager.frequency * 1.5
                                         audioManager.startTone2(0.05f)
                                     }
-                                    if (vibOn()) hapticManager.touch()
+                                    // Two light taps, then a steady buzz for the whole press (once the
+                                    // vibration has faded to "taps only", just the taps)
+                                    if (vibOn()) {
+                                        if (fader.stage(Aid.VIBRATION) < 2) hapticManager.touchAndHold() else hapticManager.touch()
+                                    }
                                     if (lightOn()) scope.launch {
                                         touchFlash.snapTo(1f)
                                         touchFlash.animateTo(0f, animationSpec = tween(durationMillis = 400))
@@ -1269,13 +1381,9 @@ fun RhythmPlayScreen(
                                         if (!sliding && maxOf(ax, ay) > slideStartPx && maxOf(ax, ay) > 1.6f * minOf(ax, ay)) {
                                             sliding = true
                                             vertical = ay >= ax
-                                            // Now a joystick, not a note: everything goes quiet until the finger lifts
-                                            adjusting = true
-                                            isHolding = false
-                                            audioManager.stopTone()
-                                            audioManager.stopTone2()
-                                            hapticManager.stop()
-                                            if (presses.isNotEmpty()) presses.removeAt(presses.lastIndex)
+                                            // Now a joystick, not a note: everything stops, the wave and the
+                                            // score are cleared, and the graph shows the new rhythm until the finger lifts
+                                            beginAdjust()
                                         }
                                         if (sliding && vertical) {
                                             stepAcc -= d.y // up = faster
@@ -1319,18 +1427,9 @@ fun RhythmPlayScreen(
                                 lastInteractionAt = SystemClock.uptimeMillis()
                                 lastActivityAt = lastInteractionAt
                                 if (sliding) {
-                                    // The joystick is let go: the music goes on from here, on beat 1, with
-                                    // the new tempo or note. A slide is never counted as a hold.
-                                    adjusting = false
-                                    restStartedAt = 0L
-                                    if (isPlaying) {
-                                        val t = SystemClock.uptimeMillis()
-                                        setAnchor(GuideAnchor(t, currentTargetMs, currentRestMs))
-                                        beatInBar = -1
-                                        lastBeatAt = 0L
-                                        beatStartAt = t
-                                        beatRestart++
-                                    }
+                                    // The joystick is let go: a change sound, then the new tempo or note
+                                    // from beat 1. A slide is never counted as a hold.
+                                    endAdjust()
                                     return@awaitEachGesture
                                 }
                                 if (heldMs < MIN_HOLD_MS) {
@@ -1625,8 +1724,11 @@ fun RhythmPlayScreen(
                         now = now,
                         anchors = anchors,
                         presses = presses,
-                        beats = beatTicks,
-                        windowMs = windowMs,
+                        beats = if (adjusting) BeatTicks(0.0, pulseMs, timeSignature.pulsesPerBar) else beatTicks,
+                        // Changing: the width stays as it was when the drag began, so the new rhythm
+                        // visibly grows or shrinks (at least one note and rest always fit)
+                        windowMs = if (adjusting) maxOf(previewWindowMs, targetMs + restMs) else windowMs,
+                        preview = if (adjusting) GuideAnchor(0L, targetMs, restMs) else null,
                         guideAlpha = PULSE_ALPHA[fader.stage(Aid.PULSE)],
                         futureVisible = PULSE_AHEAD[fader.stage(Aid.PULSE)],
                         overlay = if (!settings.practiceRunner) null else { x, high, low ->
@@ -2559,4 +2661,169 @@ fun MeterBadge(timeSignature: TimeSignature, color: Color = Ink) {
             .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 1.dp)
     )
+}
+
+/** The tempo's dot: gold, with up/down arrows; a tap opens the vertical tempo slider. */
+@Composable
+private fun TempoDot(bpm: Int, open: Boolean, onClick: () -> Unit) {
+    val desc = stringResource(R.string.cd_tempo_slider)
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(if (open) StarGold else StarGold.copy(alpha = 0.22f))
+            .border(1.5.dp, StarGold, CircleShape)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "$desc, $bpm" },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Filled.UnfoldMore,
+            contentDescription = null,
+            tint = if (open) Color.Black else StarGold,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+/**
+ * A vertical tempo slider in a small window: any tempo from [Tempo.MIN] to [Tempo.MAX], fast at the
+ * top. The tempo marks are drawn along it; near one the value snaps onto it, and on arrival its
+ * name flashes (and [onMark] fires). A finger on the track is a change: [onDragStart] when it
+ * touches, [onDragEnd] when it lifts.
+ */
+@Composable
+private fun TempoSliderPopup(
+    bpm: Int,
+    onDragStart: () -> Unit,
+    onChange: (Int) -> Unit,
+    onDragEnd: () -> Unit,
+    onMark: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val start by rememberUpdatedState(onDragStart)
+    val change by rememberUpdatedState(onChange)
+    val end by rememberUpdatedState(onDragEnd)
+    val mark by rememberUpdatedState(onMark)
+    val onMarkNow = Tempo.marks.firstOrNull { it.first == bpm }?.second
+    val blink = remember { Animatable(1f) }
+    LaunchedEffect(onMarkNow) {
+        if (onMarkNow == null) { blink.snapTo(1f); return@LaunchedEffect }
+        mark()
+        repeat(3) {
+            blink.animateTo(0.15f, tween(110))
+            blink.animateTo(1f, tween(110))
+        }
+    }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.ui.window.Popup(
+        alignment = Alignment.TopStart,
+        offset = with(density) { androidx.compose.ui.unit.IntOffset(0, 40.dp.roundToPx()) },
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.PopupProperties(focusable = true)
+    ) {
+        androidx.compose.material3.Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 10.dp,
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(210.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    "$bpm BPM",
+                    fontSize = 30.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    Tempo.nameFor(bpm),
+                    fontSize = 20.sp,
+                    fontWeight = if (onMarkNow != null) androidx.compose.ui.text.font.FontWeight.Bold else null,
+                    color = if (onMarkNow != null) StarGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = blink.value
+                        val grow = if (onMarkNow != null) 1f + 0.12f * blink.value else 1f
+                        scaleX = grow
+                        scaleY = grow
+                    }
+                )
+                val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+                val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                val trackColor = Ink.copy(alpha = 0.25f)
+                val fillColor = MaterialTheme.colorScheme.primary
+                Canvas(
+                    modifier = Modifier
+                        .padding(top = 10.dp)
+                        .fillMaxWidth()
+                        .height(280.dp)
+                        .pointerInput(Unit) {
+                            val pad = 14.dp.toPx()
+                            fun valueAt(y: Float): Int {
+                                val f = 1f - ((y - pad) / (size.height - 2 * pad)).coerceIn(0f, 1f)
+                                val v = (Tempo.MIN + f * (Tempo.MAX - Tempo.MIN)).roundToInt()
+                                // Close to a tempo mark: onto it
+                                return Tempo.marks.firstOrNull { abs(it.first - v) <= 2 }?.first ?: Tempo.clamp(v)
+                            }
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                start()
+                                change(valueAt(down.position.y))
+                                try {
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!c.pressed) { c.consume(); break }
+                                        change(valueAt(c.position.y))
+                                        c.consume()
+                                    }
+                                } finally {
+                                    end()
+                                }
+                            }
+                        }
+                ) {
+                    val pad = 14.dp.toPx()
+                    val trackX = size.width * 0.28f
+                    fun yOf(v: Int) = pad + (1f - (v - Tempo.MIN).toFloat() / (Tempo.MAX - Tempo.MIN)) * (size.height - 2 * pad)
+                    val thick = 6.dp.toPx()
+                    drawLine(trackColor, Offset(trackX, pad), Offset(trackX, size.height - pad), strokeWidth = thick, cap = StrokeCap.Round)
+                    drawLine(fillColor, Offset(trackX, size.height - pad), Offset(trackX, yOf(bpm)), strokeWidth = thick, cap = StrokeCap.Round)
+                    // The tempo marks, with their names
+                    for ((v, name) in Tempo.marks) {
+                        val y = yOf(v)
+                        val here = v == bpm
+                        drawLine(
+                            if (here) StarGold else labelColor.copy(alpha = 0.6f),
+                            Offset(trackX - 9.dp.toPx(), y), Offset(trackX + 9.dp.toPx(), y),
+                            strokeWidth = (if (here) 2.5.dp else 1.dp).toPx()
+                        )
+                        val text = measurer.measure(
+                            "$name $v",
+                            androidx.compose.ui.text.TextStyle(
+                                fontSize = if (here) 14.sp else 12.sp,
+                                color = if (here) StarGold else labelColor,
+                                fontWeight = if (here) androidx.compose.ui.text.font.FontWeight.Bold else null
+                            )
+                        )
+                        drawText(text, topLeft = Offset(trackX + 16.dp.toPx(), y - text.size.height / 2f))
+                    }
+                    // The thumb
+                    drawCircle(StarGold, radius = 12.dp.toPx(), center = Offset(trackX, yOf(bpm)))
+                    drawCircle(Color.White, radius = 4.dp.toPx(), center = Offset(trackX, yOf(bpm)))
+                }
+                Text(
+                    stringResource(R.string.tempo_slider_hint),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        }
+    }
 }

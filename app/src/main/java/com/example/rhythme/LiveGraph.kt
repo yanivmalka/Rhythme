@@ -64,14 +64,26 @@ fun LiveGraph(
     /** How much of what is coming the guide shows (1 = all): the fog creeps in from the right. */
     futureVisible: Float = 1f,
     /** Drawn last, over everything (the running man): gets the time-to-x mapping, the wave's top and the ground. */
-    overlay: (DrawScope.(x: (Double) -> Float, high: Float, low: Float) -> Unit)? = null
+    overlay: (DrawScope.(x: (Double) -> Float, high: Float, low: Float) -> Unit)? = null,
+    /**
+     * While the tempo or the note is being changed: nothing moves, the old wave and the presses are
+     * gone, and this rhythm fills the whole width from the left edge (its [GuideAnchor.at] is
+     * ignored), resized live as the value changes. [beats] should then count from 0.
+     */
+    preview: GuideAnchor? = null
 ) {
     Canvas(modifier) {
-        val t0 = now().toDouble()
         val w = size.width
         val h = size.height
         val pxPerMs = w / windowMs.coerceAtLeast(1)
         val nowX = w * GRAPH_NOW_AT
+        val still = preview != null
+        // Still: time 0 at the left edge
+        val t0 = if (still) nowX / pxPerMs.toDouble() else now().toDouble()
+        val anchors = if (preview != null) listOf(preview.copy(at = 0L, until = Long.MAX_VALUE)) else anchors
+        val presses = if (still) emptyList() else presses
+        val futureVisible = if (still) 1f else futureVisible
+        val guideAlpha = if (still) 1f else guideAlpha
         val tMin = t0 - nowX / pxPerMs
         val tMax = t0 + (w - nowX) / pxPerMs
         val gMax = t0 + (tMax - t0) * futureVisible.coerceIn(0f, 1f) // the guide ends where the fog starts
@@ -159,6 +171,8 @@ fun LiveGraph(
         }
 
         drawGuide(outline = true)
+
+        if (still) return@Canvas // no "now", no fog, no runner: just the new rhythm
 
         // "Now"
         drawLine(Ink.copy(alpha = 0.7f), Offset(x(t0), 0f), Offset(x(t0), h), strokeWidth = thin)
