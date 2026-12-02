@@ -17,7 +17,7 @@ import kotlin.math.floor
 import kotlin.math.roundToLong
 
 /** Where "now" sits across the graph: the past before it, the upcoming guide after it. */
-const val GRAPH_NOW_AT = 0.75f // two beats of what is coming ahead of it (8 shown), like a count-in
+const val GRAPH_NOW_AT = 0.25f // "now" a quarter in from the left: most of the graph shows what is coming
 
 /**
  * A stretch of the guide rhythm: from [at] on, notes of [noteMs] alternate with rests of

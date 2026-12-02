@@ -1,6 +1,6 @@
 <resources>
     <!-- Play screen -->
-    <string name="cd_sound_toggle">הפעלת/השתקת צליל התו</string>
+    <string name="cd_sound_toggle">צליל התו</string>
     <string name="cd_vibration_toggle">הפעלת/כיבוי רטט</string>
     <string name="cd_light_toggle">הפעלת/כיבוי אור</string>
     <string name="cd_lessons">שיעורים</string>
@@ -301,4 +301,8 @@
     <string name="sd_live_hint">מתנגן עכשיו: התו המואר הוא התו שנשמע. התו הסגול הוא תו ההתחלה.</string>
     <string name="sd_guitar_higher">האוקטבה הזאת נמוכה מטווח הגיטרה: מוצגת אוקטבה אחת למעלה.</string>
     <string name="sd_guitar_lower">האוקטבה הזאת גבוהה מדי לתנוחת יד אחת: מוצגת אוקטבה אחת למטה.</string>
+    <string name="sound_mode_all">כל הצלילים: של האפליקציה ושל הלחיצה שלי</string>
+    <string name="sound_mode_system">רק הצלילים של האפליקציה</string>
+    <string name="sound_mode_mine">רק הלחיצה שלי</string>
+    <string name="sound_mode_off">בלי צלילים</string>
 </resources>

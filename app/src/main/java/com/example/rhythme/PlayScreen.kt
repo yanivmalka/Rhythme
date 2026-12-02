@@ -62,6 +62,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -212,7 +213,8 @@ fun volumeGain(percent: Int): Float = (percent / DEFAULT_VOLUME.toFloat()).let {
 
 /** Player choices: shared by all screens and saved across app launches. */
 class PlaySettings(private val prefs: SharedPreferences) {
-    private val sound = mutableStateOf(prefs.getBoolean("sound", true))
+    // What the sound button lets through: the app's notes, the player's own press, both or none
+    private val soundModeState = mutableStateOf(enumOr(prefs.getString("sound_mode", null), if (prefs.getBoolean("sound", true)) SoundMode.ALL else SoundMode.OFF))
     private val vibration = mutableStateOf(prefs.getBoolean("vibration", true))
     private val light = mutableStateOf(prefs.getBoolean("light", true))
     private val pitch = mutableIntStateOf(prefs.getInt("pitch", DEFAULT_PITCH).coerceIn(PITCHES_HZ.indices))
@@ -246,7 +248,9 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private val touch = mutableStateOf(enumOr(prefs.getString("touch_sound", null), TouchSound.BELL))
     private val rest = mutableStateOf(NoteLength.entries.firstOrNull { it.name == prefs.getString("rest", null) })
 
-    var soundEnabled: Boolean get() = sound.value; set(v) { sound.value = v; prefs.edit().putBoolean("sound", v).apply() }
+    var soundMode: SoundMode get() = soundModeState.value; set(v) { soundModeState.value = v; prefs.edit().putString("sound_mode", v.name).apply() }
+    /** Any note sound at all (the two-player game, chimes, the diagram's play-through). */
+    var soundEnabled: Boolean get() = soundMode != SoundMode.OFF; set(v) { soundMode = if (v) SoundMode.ALL else SoundMode.OFF }
     var vibrationEnabled: Boolean get() = vibration.value; set(v) { vibration.value = v; prefs.edit().putBoolean("vibration", v).apply() }
     var lightEnabled: Boolean get() = light.value; set(v) { light.value = v; prefs.edit().putBoolean("light", v).apply() }
     var pitchIndex: Int get() = pitch.intValue; set(v) { pitch.intValue = v; prefs.edit().putInt("pitch", v).apply() }
@@ -364,14 +368,14 @@ fun RhythmPlayScreen(
     val fader = remember { AidFader() }
     val runner = remember { PracticeRunner() } // the running man on the graph, when it is on
     fun beatLevel() = fader.level(Aid.METRONOME)
-    fun soundOn() = soundEnabled && fader.level(Aid.SOUND) > 0f
+    // The sound button has four states: the app's notes (guide, rest cue, leading tone) and the
+    // player's own press (its note, its bell) can each be on or off
+    fun systemSoundOn() = settings.soundMode.system && fader.level(Aid.SOUND) > 0f
+    fun mySoundOn() = settings.soundMode.mine && fader.level(Aid.SOUND) > 0f
     fun vibOn() = vibrationEnabled && fader.level(Aid.VIBRATION) > (if (hapticManager.hasAmplitudeControl) 0f else 0.35f)
     fun lightOn() = lightEnabled && fader.level(Aid.LIGHT) > 0f
     // The pad works as a joystick: sliding changes the tempo or the note, and all sound waits meanwhile
     var adjusting by remember { mutableStateOf(false) }
-    var adjustLabel by remember { mutableStateOf<String?>(null) }
-    var adjustNote by remember { mutableStateOf<NoteLength?>(null) }
-    var adjustAt by remember { mutableStateOf(Offset.Zero) }
     var beatInBar by remember { mutableIntStateOf(-1) } // pulse index in the bar of the last beat (0 = beat 1)
     val timeSignature = settings.timeSignature
     val ripple = remember { Animatable(1f) }
@@ -753,14 +757,14 @@ fun RhythmPlayScreen(
                 val noteMs = g.noteMs
                 if (adjusting) continue // the pad is being used as a joystick: the guide is silent meanwhile
                 // Optional, in both modes: a sound where the guide's note ends and its rest begins
-                if (soundOn() && settings.restSound) scope.launch {
+                if (systemSoundOn() && settings.restSound) scope.launch {
                     delay(noteMs)
                     if (isPlaying && !adjusting) audioManager.playRestCue(settings.restPitch, volumeGain(settings.restVolume) * fader.level(Aid.SOUND), autoHz = settings.baseHz)
                 }
                 if (demoMode) {
                     if (vibOn()) hapticManager.cue()
                     val hz = nextNoteHz() // the scale walks on (and the diagram with it) even when the sound has faded
-                    if (soundOn()) {
+                    if (systemSoundOn()) {
                         audioManager.frequency = hz
                         audioManager.startTone(0.4f)
                         val blipMs = if (audioManager.instrument.percussive) noteMs else minOf(90L, noteMs)
@@ -775,7 +779,7 @@ fun RhythmPlayScreen(
                 // into its first note (read after this note was taken, so the plan made on it counts)
                 val lead = pendingLeadHz
                 val leadAfter = noteMs + g.restMs / 3
-                if (lead != null && soundOn()) scope.launch {
+                if (lead != null && systemSoundOn()) scope.launch {
                     delay(leadAfter)
                     if (isPlaying && !adjusting && pendingLeadHz == lead) {
                         audioManager.playChime(doubleArrayOf(lead), level = 0.16 * fader.level(Aid.SOUND))
@@ -862,9 +866,21 @@ fun RhythmPlayScreen(
                 }
 
                 CueToggle(
-                    label = stringResource(R.string.cd_sound_toggle),
-                    onToggle = { soundEnabled = !soundEnabled },
+                    label = stringResource(R.string.cd_sound_toggle) + ": " + stringResource(settings.soundMode.labelRes),
+                    onToggle = { settings.soundMode = SoundMode.entries[(settings.soundMode.ordinal + 1) % SoundMode.entries.size] },
                     menu = {
+                        SoundMode.entries.forEach { m ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { settings.soundMode = m }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                RadioButton(selected = settings.soundMode == m, onClick = { settings.soundMode = m })
+                                Text(stringResource(m.labelRes), fontSize = 14.sp)
+                            }
+                        }
                         LevelSlider(stringResource(R.string.volume_tone, settings.toneVolume), settings.toneVolume) { settings.toneVolume = it }
                         LevelSlider(stringResource(R.string.volume_rest, settings.restVolume), settings.restVolume) { settings.restVolume = it }
                         LevelSlider(stringResource(R.string.volume_touch, settings.touchVolume), settings.touchVolume) { settings.touchVolume = it }
@@ -872,7 +888,7 @@ fun RhythmPlayScreen(
                     }
                 ) {
                     // The note the finger plays: a finger touching, with a note beside it
-                    PlayedNoteIcon(on = soundEnabled, level = soundLevel)
+                    SoundModeIcon(mode = settings.soundMode, level = soundLevel)
                 }
 
                 CueToggle(
@@ -1137,7 +1153,7 @@ fun RhythmPlayScreen(
                                     // The player's own press, told apart from the guide's cue by every
                                     // sense: a bell (not the tone), two light taps (not one firm one),
                                     // a gold rim (not the white flash)
-                                    if (soundOn()) {
+                                    if (mySoundOn()) {
                                         audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND))
                                         // ...and the held note too, a fifth above the guide's, swelling each cycle
                                         audioManager.instrument2 = settings.instrument
@@ -1151,7 +1167,7 @@ fun RhythmPlayScreen(
                                     }
                                 } else {
                                     val hz = nextNoteHz() // the scale and its diagram walk on even when the sound has faded
-                                    if (soundOn()) {
+                                    if (mySoundOn()) {
                                         audioManager.frequency = hz
                                         audioManager.startTone(0.05f) // swells from here
                                     }
@@ -1167,6 +1183,7 @@ fun RhythmPlayScreen(
                                 var sliding = false
                                 var vertical = true // axis of this slide, fixed once it starts
                                 var stepAcc = 0f
+                                val slideStartPx = 36.dp.toPx() // this far before the pad turns into a joystick
                                 val stepPx = 40.dp.toPx() // one tempo mark per 40 dp, like the << >> buttons
                                 val noteStepPx = 50.dp.toPx() // one note value per 50 dp
                                 // Next/previous note value that fits the bar (free play only; a lesson fixes the note)
@@ -1190,17 +1207,6 @@ fun RhythmPlayScreen(
                                 val edgeRadius = 100.dp.toPx()
                                 var edgeDir = 0
                                 var edgeRepeats = 0
-                                // The new value, shown next to the finger while sliding
-                                fun showValue() {
-                                    adjustAt = last
-                                    if (vertical) {
-                                        adjustNote = null
-                                        adjustLabel = "$pendingBpm BPM · " + Tempo.nameFor(pendingBpm)
-                                    } else {
-                                        adjustLabel = null
-                                        adjustNote = if (lesson == null) freeNote else null
-                                    }
-                                }
                                 try {
                                     while (true) {
                                         val event = if (sliding && edgeDir != 0) {
@@ -1209,7 +1215,6 @@ fun RhythmPlayScreen(
                                         if (event == null) { // finger resting at the border: auto-repeat
                                             jumpMark(edgeDir)
                                             edgeRepeats++
-                                            showValue()
                                             continue
                                         }
                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -1221,10 +1226,14 @@ fun RhythmPlayScreen(
                                         val d = change.position - last
                                         last = change.position
                                         moved += d.getDistance()
-                                        if (!sliding && moved > viewConfiguration.touchSlop) {
+                                        // A slide only when the finger clearly travels one way: a press that
+                                        // wobbles a little stays a note and changes nothing
+                                        val total = change.position - down.position
+                                        val ax = kotlin.math.abs(total.x)
+                                        val ay = kotlin.math.abs(total.y)
+                                        if (!sliding && maxOf(ax, ay) > slideStartPx && maxOf(ax, ay) > 1.6f * minOf(ax, ay)) {
                                             sliding = true
-                                            val total = change.position - down.position
-                                            vertical = kotlin.math.abs(total.y) >= kotlin.math.abs(total.x)
+                                            vertical = ay >= ax
                                             // Now a joystick, not a note: everything goes quiet until the finger lifts
                                             adjusting = true
                                             isHolding = false
@@ -1255,14 +1264,11 @@ fun RhythmPlayScreen(
                                                 repeat(kotlin.math.abs(steps)) { stepNote(if (steps > 0) 1 else -1) }
                                             }
                                         }
-                                        if (sliding) showValue()
                                         change.consume()
                                     }
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     isHolding = false // screen went away mid-hold: silence everything
                                     adjusting = false
-                                    adjustLabel = null
-                                    adjustNote = null
                                     if (presses.isNotEmpty()) presses.removeAt(presses.lastIndex)
                                     audioManager.stopTone()
                                     audioManager.stopTone2()
@@ -1281,8 +1287,6 @@ fun RhythmPlayScreen(
                                     // The joystick is let go: the music goes on from here, on beat 1, with
                                     // the new tempo or note. A slide is never counted as a hold.
                                     adjusting = false
-                                    adjustLabel = null
-                                    adjustNote = null
                                     restStartedAt = 0L
                                     if (isPlaying) {
                                         val t = SystemClock.uptimeMillis()
@@ -1307,7 +1311,7 @@ fun RhythmPlayScreen(
                                         ?: (releaseTime + currentRestMs)
                                 }
                                 // Demo mode: a softer, lower version of the press sound marks the release
-                                if (demoMode && soundOn()) audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND), release = true)
+                                if (demoMode && mySoundOn()) audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND), release = true)
 
                                 // The player gets it: let the hint go after a couple of holds
                                 holdsSinceHint++
@@ -1537,26 +1541,6 @@ fun RhythmPlayScreen(
                         demoMode = demoMode,
                         targetSeconds = targetMs / 1000.0
                     )
-                }
-
-                // Joystick: the value being set, just above the finger
-                if (adjustLabel != null || adjustNote != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .offset { IntOffset(adjustAt.x.roundToInt(), (adjustAt.y - 72.dp.toPx()).roundToInt()) }
-                            .graphicsLayer { translationX = -size.width / 2f }
-                            .background(MaterialTheme.colorScheme.inverseSurface, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        val ink = MaterialTheme.colorScheme.inverseOnSurface
-                        adjustNote?.let { note ->
-                            NoteGlyph(note, ink, height = 30.dp)
-                            Text(stringResource(note.nameRes), color = ink, fontSize = 15.sp, modifier = Modifier.padding(start = 6.dp))
-                        }
-                        adjustLabel?.let { Text(it, color = ink, fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
-                    }
                 }
 
                 // Free play bonus: stars fly out of the pad, more of them at every milestone
@@ -1850,25 +1834,51 @@ internal fun ColumnScope.FadeSwitches(settings: PlaySettings, aid: Aid) {
     }
 }
 
+/** What the sound button lets through. */
+enum class SoundMode(@StringRes val labelRes: Int) {
+    ALL(R.string.sound_mode_all),
+    SYSTEM(R.string.sound_mode_system),
+    MINE(R.string.sound_mode_mine),
+    OFF(R.string.sound_mode_off);
+
+    /** The app's notes: the guide, the rest cue, the leading tone. */
+    val system: Boolean get() = this == ALL || this == SYSTEM
+    /** The player's own press: its note and its bell. */
+    val mine: Boolean get() = this == ALL || this == MINE
+}
+
 /**
- * The icon of the note the player's own press plays: a finger touching, with a note beside it
- * (a speaker would mean every sound). Off: dim and struck through; while it fades: dimmer.
+ * The sound button in two parts: a note (the app's notes) and a finger touching (the player's own
+ * press). Each part is lit when its sound is on; both off: struck through. While the sound fades:
+ * dimmer.
  */
 @Composable
-private fun PlayedNoteIcon(on: Boolean, level: Float) {
-    val color = if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f + 0.65f * level) else MaterialTheme.colorScheme.surfaceVariant
+private fun SoundModeIcon(mode: SoundMode, level: Float) {
+    val on = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f + 0.65f * level)
+    val off = MaterialTheme.colorScheme.surfaceVariant
     Box(
         Modifier
-            .size(30.dp)
+            .size(32.dp)
             .drawBehind {
-                if (!on) drawLine(
-                    color, Offset(size.width * 0.1f, size.height * 0.9f), Offset(size.width * 0.9f, size.height * 0.1f),
+                if (mode == SoundMode.OFF) drawLine(
+                    off, Offset(size.width * 0.08f, size.height * 0.92f), Offset(size.width * 0.92f, size.height * 0.08f),
                     strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round
                 )
             }
     ) {
-        Icon(Icons.Filled.TouchApp, contentDescription = null, tint = color, modifier = Modifier.size(22.dp).align(Alignment.BottomStart))
-        Text("♪", color = color, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.align(Alignment.TopEnd))
+        Text(
+            "♪",
+            color = if (mode.system) on else off,
+            fontSize = 17.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            modifier = Modifier.align(Alignment.TopStart)
+        )
+        Icon(
+            Icons.Filled.TouchApp,
+            contentDescription = null,
+            tint = if (mode.mine) on else off,
+            modifier = Modifier.size(20.dp).align(Alignment.BottomEnd)
+        )
     }
 }
 
