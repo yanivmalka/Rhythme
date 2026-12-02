@@ -305,8 +305,8 @@
     <string name="sd_live_hint">Playing now: the lit note is the one sounding. The violet note is the starting note.</string>
     <string name="sd_guitar_higher">This octave is below the guitar\'s range: shown an octave higher.</string>
     <string name="sd_guitar_lower">This octave is too high for one hand position: shown an octave lower.</string>
-    <string name="sound_mode_all">All notes: the app's and my press</string>
-    <string name="sound_mode_system">Only the app's notes</string>
+    <string name="sound_mode_all">All notes: the app\'s and my press</string>
+    <string name="sound_mode_system">Only the app\'s notes</string>
     <string name="sound_mode_mine">Only my press</string>
     <string name="sound_mode_off">No notes</string>
 </resources>
