@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.example.rhythme.ui.theme.Ink
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -56,7 +57,11 @@ fun LiveGraph(
     presses: List<PressMark>,
     beats: BeatTicks?,
     windowMs: Long,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** How much of the guide (the wave and the beat ticks) shows: it fades like fog as the player locks in. */
+    guideAlpha: Float = 1f,
+    /** Drawn last, over everything (the running man): gets the time-to-x mapping, the wave's top and the ground. */
+    overlay: (DrawScope.(x: (Double) -> Float, high: Float, low: Float) -> Unit)? = null
 ) {
     Canvas(modifier) {
         val t0 = now().toDouble()
@@ -90,7 +95,7 @@ fun LiveGraph(
                 if (t > tMax) break
                 val barStart = Math.floorMod(k, beats.pulsesPerBar.toLong()) == 0L
                 drawLine(
-                    if (barStart) StarGold.copy(alpha = 0.75f) else Ink.copy(alpha = 0.4f),
+                    if (barStart) StarGold.copy(alpha = 0.75f * guideAlpha) else Ink.copy(alpha = 0.4f * guideAlpha),
                     Offset(x(t), low),
                     Offset(x(t), low + (if (barStart) 8.dp else 4.dp).toPx()),
                     strokeWidth = thin
@@ -100,8 +105,8 @@ fun LiveGraph(
         }
 
         // The guide, pass 1: its notes as a soft background, then (pass 2, over the presses) its outline
-        val guideFill = Ink.copy(alpha = 0.10f)
-        val guideColor = Ink.copy(alpha = 0.55f)
+        val guideFill = Ink.copy(alpha = 0.10f * guideAlpha)
+        val guideColor = Ink.copy(alpha = 0.55f * guideAlpha)
         val guideStroke = 1.5.dp.toPx()
         fun drawGuide(outline: Boolean) {
             anchors.forEachIndexed { i, a ->
@@ -153,5 +158,7 @@ fun LiveGraph(
 
         // "Now"
         drawLine(Ink.copy(alpha = 0.7f), Offset(x(t0), 0f), Offset(x(t0), h), strokeWidth = thin)
+
+        overlay?.invoke(this, ::x, high, low)
     }
 }

@@ -1,10 +1,11 @@
 # Builds a signed APK on every push to main and publishes it as a GitHub release "build-N".
-# The app checks the latest release and offers the update (see Updater.kt).
+# The app checks the latest release and offers the update (see Updater.kt). Pushes to claude/*
+# branches only compile (a check before merging); nothing is published for them.
 name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
   workflow_dispatch:
 
 permissions:
@@ -56,6 +57,7 @@ jobs:
           exit 1
 
       - name: Publish release
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           N: ${{ github.run_number }}

@@ -20,6 +20,8 @@ import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -29,7 +31,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,8 +66,9 @@ import com.example.rhythme.ui.theme.Track
 import kotlinx.coroutines.delay
 
 // Scale diagrams: where the notes of the chosen scale are on a piano and on a guitar, so the player
-// can practice the same scale on the real instrument. The starting note is a gold circle with a ring;
-// the note that is sounding now is lit gold with a soft glow.
+// can practice the same scale on the real instrument. The starting note is violet with a ring (its
+// own color, so it is never mistaken for the sounding note); the note sounding now is lit gold with
+// a soft glow.
 
 private val NOTE_NAMES = arrayOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
 
@@ -76,6 +78,8 @@ private val PITCH_SEMITONES = intArrayOf(0, 2, 4, 5, 7, 9, 11, 12)
 private val KeyWhite = Color(0xFFF3EEE3)
 private val KeyBlack = Color(0xFF10141C)
 private val DotInk = Color(0xFF10141C)
+/** The starting note's color: apart from gold (sounding now) and teal (the other notes). */
+internal val RootViolet = Color(0xFFB794FF)
 
 /** Index into [Scale.semitones] of the [step]-th note: up the scale, back down, and around again. */
 internal fun Scale.indexAt(step: Int): Int {
@@ -103,7 +107,8 @@ internal fun PianoDiagram(
     pitchIndex: Int,
     current: Int?,
     showNames: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    octaveShift: Int = 0
 ) {
     val measurer = rememberTextMeasurer()
     val gold = Gold
@@ -153,14 +158,18 @@ internal fun PianoDiagram(
             for (s in lo..hi) {
                 if (s !in inScale) continue
                 val c = centers[s] ?: continue
-                val label = if (showNames) noteName(s) else null
-                drawNoteDot(c, r, s % 12 == root % 12, s == currentAbs, gold, hit, label, measurer)
+                // With names: the octave too (C4, D4 …), so a change of octave shows at once
+                val label = if (showNames) noteName(s) + (4 + octaveShift + Math.floorDiv(s, 12)) else null
+                drawNoteDot(c, r, s % 12 == root % 12, s == currentAbs, gold, hit, label, measurer, fontSp = (keyW * 0.36f / density).coerceIn(7f, 13f))
             }
         }
     }
 }
 
-/** One note: teal dot; the starting note a gold dot inside a ring; the sounding note gold with a glow. */
+/**
+ * One note: a teal dot; the starting note a violet dot inside a violet ring; the sounding note gold
+ * with a glow (the starting note while it sounds: gold inside its violet ring).
+ */
 private fun DrawScope.drawNoteDot(
     c: Offset,
     r: Float,
@@ -173,8 +182,8 @@ private fun DrawScope.drawNoteDot(
     fontSp: Float = r * 0.9f / (density / 1f) * 1.2f
 ) {
     if (isCurrent) drawCircle(gold.copy(alpha = 0.35f), radius = r * 1.9f, center = c)
-    drawCircle(if (isRoot || isCurrent) gold else hit, radius = r, center = c)
-    if (isRoot) drawCircle(gold, radius = r * 1.5f, center = c, style = Stroke(width = (r * 0.18f).coerceAtLeast(1.5f)))
+    drawCircle(if (isCurrent) gold else if (isRoot) RootViolet else hit, radius = r, center = c)
+    if (isRoot) drawCircle(RootViolet, radius = r * 1.5f, center = c, style = Stroke(width = (r * 0.2f).coerceAtLeast(1.8f)))
     if (label != null) {
         val layout = measurer.measure(label, TextStyle(color = DotInk, fontSize = fontSp.coerceIn(7f, 16f).sp, fontWeight = FontWeight.Bold))
         drawText(layout, topLeft = Offset(c.x - layout.size.width / 2f, c.y - layout.size.height / 2f))
@@ -188,23 +197,31 @@ private val STRING_NAMES = arrayOf("E", "A", "D", "G", "B", "e")
 
 private class FretNote(val string: Int, val fret: Int, val pitch: Int, val finger: Int)
 
-/** [firstFret]..[lastFret] are the frets drawn (open strings sit left of the nut when firstFret is 1). */
-private class GuitarPosition(val firstFret: Int, val lastFret: Int, val rootPitch: Int, val notes: List<FretNote>)
+/**
+ * [firstFret]..[lastFret] are the frets drawn (open strings sit left of the nut when firstFret is 1).
+ * [octaveMoved]: +1 / -1 when the chosen octave is out of the guitar's reach and the position shown
+ * is an octave higher / lower.
+ */
+private class GuitarPosition(val firstFret: Int, val lastFret: Int, val rootPitch: Int, val notes: List<FretNote>, val octaveMoved: Int = 0)
+
+/** Highest fret the diagram uses. */
+private const val MAX_FRET = 20
 
 /**
- * One hand position that holds every note of the scale, from the starting note on the low E string
- * up one octave. It tries a 4-fret window first (one finger per fret), then 5 and 6 frets (a
- * stretch), each placed as close as it can to "index finger one fret below the starting note".
- * Each note goes on the lowest string that reaches it inside the window, so the way up moves
- * across the strings. (Before, the window was always 4 frets from one below the root, so notes a
- * minor third or a minor sixth up — minor and blues scales — fell outside it and were not shown.)
+ * One hand position that holds every note of the scale, from the starting note in the chosen
+ * octave up one octave. Guitar music is written an octave above how it sounds, so written C4 is the
+ * 8th fret of the low E string (or the 3rd of the A string). It tries a 4-fret window first (one
+ * finger per fret), then 5 and 6 frets (a stretch), each time the lowest one on the neck that
+ * holds the whole octave: a higher octave moves the hand up the neck. Each note goes on the lowest
+ * string that reaches it inside the window, so the way up moves across the strings. An octave the
+ * guitar can't play in one position moves one octave toward it.
  */
-private fun guitarPosition(scale: Scale, pitchIndex: Int): GuitarPosition {
-    val rootPc = rootOf(pitchIndex) % 12
-    val rootFret = ((rootPc - 4) % 12 + 12) % 12 // the starting note on the low E string
-    val targets = scale.semitones.map { rootFret + it }.distinct().sorted()
+private fun guitarPosition(scale: Scale, pitchIndex: Int, octaveShift: Int): GuitarPosition {
+    var root = PITCH_SEMITONES[pitchIndex.coerceIn(PITCH_SEMITONES.indices)] + 12 * octaveShift + 8 // above the low E (written E3)
+    var moved = 0
+    while (root < 0) { root += 12; moved++ }
 
-    fun place(lo: Int, hi: Int): List<FretNote>? {
+    fun place(targets: List<Int>, lo: Int, hi: Int): List<FretNote>? {
         val out = ArrayList<FretNote>()
         var s = 0
         for (pitch in targets) {
@@ -220,28 +237,39 @@ private fun guitarPosition(scale: Scale, pitchIndex: Int): GuitarPosition {
         return out
     }
 
-    for (width in 4..6) {
-        val starts = (rootFret - width + 1..rootFret).filter { it >= 0 }.sortedBy { kotlin.math.abs(it - (rootFret - 1)) }
-        for (lo in starts) {
-            val hi = lo + width - 1
-            val notes = place(lo, hi) ?: continue
-            val first = lo.coerceAtLeast(1)
-            val last = maxOf(hi, first + 3)
-            val withFingers = notes.map { n ->
-                FretNote(n.string, n.fret, n.pitch, if (n.fret == 0) 0 else (n.fret - first + 1).coerceIn(1, 4))
+    fun search(r: Int): GuitarPosition? {
+        val targets = scale.semitones.map { r + it }.distinct().sorted()
+        for (width in 4..6) {
+            for (lo in 0..(MAX_FRET - width + 1)) {
+                val hi = lo + width - 1
+                val notes = place(targets, lo, hi) ?: continue
+                val first = lo.coerceAtLeast(1)
+                val last = maxOf(hi, first + 3)
+                val withFingers = notes.map { n ->
+                    FretNote(n.string, n.fret, n.pitch, if (n.fret == 0) 0 else (n.fret - first + 1).coerceIn(1, 4))
+                }
+                return GuitarPosition(first, last, r, withFingers, moved)
             }
-            return GuitarPosition(first, last, rootFret, withFingers)
         }
+        return null
     }
+
+    var found = search(root)
+    while (found == null && root >= 12) { // too high for one position: an octave down
+        root -= 12
+        moved--
+        found = search(root)
+    }
+    found?.let { return GuitarPosition(it.firstFret, it.lastFret, it.rootPitch, it.notes, moved) }
     // Never expected; still show every note, each on the lowest string that has it
-    val notes = targets.map { p ->
+    val notes = scale.semitones.map { root + it }.map { p ->
         val s = OPEN_STRINGS.indices.last { OPEN_STRINGS[it] <= p }
         FretNote(s, p - OPEN_STRINGS[s], p, 0)
     }
     val fretted = notes.map { it.fret }.filter { it > 0 }
     val first = (fretted.minOrNull() ?: 1).coerceAtLeast(1)
     val last = maxOf(fretted.maxOrNull() ?: first, first + 3)
-    return GuitarPosition(first, last, rootFret, notes)
+    return GuitarPosition(first, last, root, notes, moved)
 }
 
 /**
@@ -255,14 +283,15 @@ internal fun GuitarDiagram(
     pitchIndex: Int,
     current: Int?,
     showNames: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    octaveShift: Int = 0
 ) {
     val measurer = rememberTextMeasurer()
     val gold = Gold
     val hit = Hit
     val faint = Track
     val ink = InkSecondary
-    val pos = remember(scale, pitchIndex) { guitarPosition(scale, pitchIndex) }
+    val pos = remember(scale, pitchIndex, octaveShift) { guitarPosition(scale, pitchIndex, octaveShift) }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Canvas(modifier) {
             val labelW = size.width * 0.07f
@@ -341,48 +370,50 @@ private fun DrawScope.drawArrow(from: Offset, to: Offset, gap: Float, color: Col
 
 // ------------------------------------------------------------------ Small card (in the game)
 
-/**
- * The small diagram under the scale row: one instrument at a time (piano or guitar), with a small
- * button that switches between them, and enlarge / hide buttons.
- */
+/** The small diagram under the chips row: one instrument at a time (piano or guitar). */
 @Composable
 internal fun ScaleDiagramCard(
     scale: Scale,
     pitchIndex: Int,
+    octaveShift: Int,
     step: Int,
-    visible: Boolean,
     guitar: Boolean,
-    onToggle: () -> Unit,
-    onSwitchInstrument: () -> Unit,
-    onEnlarge: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val current = if (step >= 0) scale.semitones[scale.indexAt(step)] else null
     Column(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            InstrumentSwitch(guitar, onSwitchInstrument)
-            Spacer(Modifier.weight(1f))
-            if (visible) {
-                IconButton(onClick = onEnlarge, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.sd_enlarge), modifier = Modifier.size(16.dp))
-                }
-            }
-            Text(
-                stringResource(if (visible) R.string.sd_hide else R.string.sd_show),
-                fontSize = 12.sp,
-                color = Gold,
-                modifier = Modifier
-                    .padding(start = 6.dp)
-                    .clickableNoRipple(onToggle)
-                    .padding(6.dp)
-            )
+        if (guitar) {
+            GuitarDiagram(scale, pitchIndex, current, showNames = false, octaveShift = octaveShift, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp))
+        } else {
+            PianoDiagram(scale, pitchIndex, current, showNames = false, octaveShift = octaveShift, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp))
         }
-        if (visible) {
-            if (guitar) {
-                GuitarDiagram(scale, pitchIndex, current, showNames = false, modifier = Modifier.fillMaxWidth().padding(top = 2.dp).height(84.dp))
-            } else {
-                PianoDiagram(scale, pitchIndex, current, showNames = false, modifier = Modifier.fillMaxWidth().padding(top = 2.dp).height(72.dp))
-            }
+    }
+}
+
+/**
+ * The diagram's own buttons, at the end of the chips row (to save a row): piano/guitar, enlarge,
+ * and hide/show.
+ */
+@Composable
+internal fun DiagramButtons(
+    visible: Boolean,
+    guitar: Boolean,
+    onToggle: () -> Unit,
+    onSwitchInstrument: () -> Unit,
+    onEnlarge: () -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp)) {
+        if (visible) InstrumentSwitch(guitar, onSwitchInstrument)
+        IconButton(onClick = onEnlarge, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.sd_enlarge), tint = Gold, modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onToggle, modifier = Modifier.size(34.dp)) {
+            Icon(
+                if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                contentDescription = stringResource(if (visible) R.string.sd_hide else R.string.sd_show),
+                tint = Gold,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -399,26 +430,19 @@ private fun InstrumentSwitch(guitar: Boolean, onSwitch: () -> Unit) {
             .border(1.dp, Gold.copy(alpha = 0.6f), RoundedCornerShape(50))
             .clickable(onClick = onSwitch)
             .semantics { contentDescription = desc }
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        Text(stringResource(if (guitar) R.string.sd_guitar else R.string.sd_piano), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+        Text(stringResource(if (guitar) R.string.sd_guitar else R.string.sd_piano), fontSize = 12.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurface)
         Icon(Icons.Filled.SwapHoriz, contentDescription = null, tint = Gold, modifier = Modifier.padding(start = 4.dp).size(16.dp))
     }
 }
 
-private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier = this.then(
-    Modifier.clickable(
-        interactionSource = null,
-        indication = null,
-        onClick = onClick
-    )
-)
-
 // ------------------------------------------------------------------ Large screen (after a round, or from the card)
 
 /**
- * The large diagram with note names (or finger numbers) and a slow play-through of the scale.
- * [audio] is null when sound is off.
+ * The large diagram with note names (or finger numbers). Stopped, it can play the scale slowly
+ * itself. While the practice plays ([liveStep] not null) it plays nothing of its own: it shows what
+ * the practice is playing, bigger, over the other controls. [audio] is null when sound is off.
  */
 @Composable
 internal fun ScaleDiagramDialog(
@@ -429,6 +453,8 @@ internal fun ScaleDiagramDialog(
     onGuitarChange: (Boolean) -> Unit = {},
     baseHz: Double = PITCHES_HZ[pitchIndex.coerceIn(PITCHES_HZ.indices)],
     octave: Int? = null,
+    octaveShift: Int = 0,
+    liveStep: Int? = null,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -441,24 +467,29 @@ internal fun ScaleDiagramDialog(
             var playing by remember { mutableStateOf(false) }
             var litStep by remember { mutableStateOf(-1) }
             val steps = scale.semitones.size
+            val live = liveStep != null
 
-            // The slow play-through: one note about every 0.8 s, up the scale once
-            LaunchedEffect(playing) {
-                if (!playing) return@LaunchedEffect
-                for (i in 0 until steps) {
-                    litStep = i
-                    if (audio != null) {
-                        audio.frequency = scale.hz(baseHz, i)
-                        audio.startTone(0.4f)
+            // The slow play-through: one note about every 0.8 s, up the scale once (only when the
+            // practice isn't playing: never two rhythms over the same scale)
+            LaunchedEffect(playing, live) {
+                if (!playing || live) { playing = false; return@LaunchedEffect }
+                try {
+                    for (i in 0 until steps) {
+                        litStep = i
+                        if (audio != null) {
+                            audio.frequency = scale.hz(baseHz, i)
+                            audio.startTone(0.4f)
+                        }
+                        delay(650)
+                        audio?.stopTone()
+                        delay(150)
                     }
-                    delay(650)
+                } finally {
                     audio?.stopTone()
-                    delay(150)
+                    litStep = -1
+                    playing = false
                 }
-                litStep = -1
-                playing = false
             }
-            DisposableEffect(Unit) { onDispose { audio?.stopTone() } }
 
             Column(
                 Modifier
@@ -480,8 +511,16 @@ internal fun ScaleDiagramDialog(
                 if (scale == Scale.NONE) {
                     Text(stringResource(R.string.sd_none), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    val current = if (litStep >= 0) scale.semitones[litStep.coerceIn(0, steps - 1)] else null
-                    Text(stringResource(R.string.sd_root_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val current = when {
+                        liveStep != null -> if (liveStep >= 0) scale.semitones[scale.indexAt(liveStep)] else null
+                        litStep >= 0 -> scale.semitones[litStep.coerceIn(0, steps - 1)]
+                        else -> null
+                    }
+                    Text(
+                        stringResource(if (live) R.string.sd_live_hint else R.string.sd_root_hint),
+                        fontSize = 13.sp,
+                        color = if (live) Gold else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     // One instrument at a time, the same one the small card shows
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !guitar, onClick = { onGuitarChange(false) }, label = { Text(stringResource(R.string.sd_piano)) })
@@ -492,14 +531,24 @@ internal fun ScaleDiagramDialog(
                             FilterChip(selected = names, onClick = { names = true }, label = { Text(stringResource(R.string.sd_names)) })
                             FilterChip(selected = !names, onClick = { names = false }, label = { Text(stringResource(R.string.sd_fingers)) })
                         }
-                        GuitarDiagram(scale, pitchIndex, current, showNames = names, modifier = Modifier.fillMaxWidth().height(190.dp))
+                        GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, modifier = Modifier.fillMaxWidth().height(if (live) 230.dp else 190.dp))
+                        val moved = remember(scale, pitchIndex, octaveShift) { guitarPosition(scale, pitchIndex, octaveShift).octaveMoved }
+                        if (moved != 0) {
+                            Text(
+                                stringResource(if (moved > 0) R.string.sd_guitar_higher else R.string.sd_guitar_lower),
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(stringResource(R.string.sd_guitar_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                        PianoDiagram(scale, pitchIndex, current, showNames = true, modifier = Modifier.fillMaxWidth().height(130.dp))
+                        PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp))
                     }
-                    Button(onClick = { playing = !playing }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                        Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
-                        Text(stringResource(if (playing) R.string.sd_stop else R.string.sd_play), modifier = Modifier.padding(start = 8.dp))
+                    if (!live) {
+                        Button(onClick = { playing = !playing }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                            Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
+                            Text(stringResource(if (playing) R.string.sd_stop else R.string.sd_play), modifier = Modifier.padding(start = 8.dp))
+                        }
                     }
                 }
                 OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(48.dp)) {

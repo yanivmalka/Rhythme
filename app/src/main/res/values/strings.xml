@@ -271,7 +271,7 @@
     <string name="sd_play">Play slowly</string>
     <string name="sd_stop">Stop</string>
     <string name="sd_none">Pick a scale to see it here.</string>
-    <string name="sd_root_hint">The gold circle with a ring is the starting note. The lit note is the one playing now.</string>
+    <string name="sd_root_hint">The violet note with a ring is the starting note. The gold, lit note is the one playing now.</string>
     <string name="sd_guitar_hint">One hand position: each line is a string (low E at the bottom), the numbers are fingers, the arrows show the way up.</string>
     <string name="sd_switch_to">Show the %1$s</string>
     <string name="start_note_title">Starting note</string>
@@ -279,4 +279,30 @@
     <string name="octave_value">%1$d</string>
     <string name="octave_up">Octave up</string>
     <string name="octave_down">Octave down</string>
+    <!-- Fading aids, joystick, harmonic moves, auto-stop, running man (Dec 2) -->
+    <string name="aid_light">Light</string>
+    <string name="aid_pulse">Pulse on the graph</string>
+    <string name="aid_metronome">Metronome</string>
+    <string name="aid_vibration">Vibration</string>
+    <string name="aid_sound">Note sound</string>
+    <string name="aids_level">Aids %1$d%%</string>
+    <string name="aids_off">No aids. Keep it going!</string>
+    <string name="aids_back">Aids back: find the beat</string>
+    <string name="fade_this">Fade it when I\'m in rhythm</string>
+    <string name="fade_auto_title">Automatic: fade all aids step by step</string>
+    <string name="fading_title">Fading aids</string>
+    <string name="fading_hint">Chosen aids fade with every accurate hold, until you carry the rhythm alone. Lose it (3 misses out of 5) and they come back at once; two good holds later the fading picks up where it was. Automatic fades the light and the pulse first, then the metronome, last the vibration and the sound.</string>
+    <string name="auto_stop_short">Auto stop</string>
+    <string name="auto_stop_title">Stops by itself after %1$s with no press</string>
+    <string name="auto_stop_hint">Longer: just listen to it play.</string>
+    <string name="cd_chip_list">All choices</string>
+    <string name="harmonic_title">Harmonic moves</string>
+    <string name="harmonic_hint">Changes of scale, note and octave follow musical custom: the relative key (C major ↔ A minor), a fifth or a fourth up, one octave at a time, and a soft leading tone in the rest before the new key.</string>
+    <string name="note_auto">Change the note every few rounds</string>
+    <string name="octave_auto">Change the octave every few rounds</string>
+    <string name="runner_title">Running man on the graph</string>
+    <string name="runner_hint">The little man from the two-player game runs on the waves of your practice.</string>
+    <string name="sd_live_hint">Playing now: the lit note is the one sounding. The violet note is the starting note.</string>
+    <string name="sd_guitar_higher">This octave is below the guitar\'s range: shown an octave higher.</string>
+    <string name="sd_guitar_lower">This octave is too high for one hand position: shown an octave lower.</string>
 </resources>

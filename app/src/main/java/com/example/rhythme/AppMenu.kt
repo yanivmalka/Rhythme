@@ -231,13 +231,46 @@ fun InstrumentScreen(settings: PlaySettings, audioManager: AudioManager, hapticM
             }
         }
 
-        // The beat fades as the player locks in (off: the beat always plays)
-        SwitchRow(stringResource(R.string.beat_fade_title), settings.beatFade) { settings.beatFade = it }
+        // The scale, the note and the octave may change by themselves, in harmony
+        SwitchRow(stringResource(R.string.scale_auto), settings.scaleAuto) { settings.scaleAuto = it }
+        SwitchRow(stringResource(R.string.note_auto), settings.noteAuto) { settings.noteAuto = it }
+        SwitchRow(stringResource(R.string.octave_auto), settings.octaveAuto) { settings.octaveAuto = it }
+        SwitchRow(stringResource(R.string.harmonic_title), settings.harmonicMoves) { settings.harmonicMoves = it }
         Text(
-            stringResource(R.string.beat_fade_hint),
+            stringResource(R.string.harmonic_hint),
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp)
+        )
+
+        // The aids fade as the player locks in: each one by choice, or all of them in turn
+        Text(
+            stringResource(R.string.fading_title),
+            fontSize = 20.sp,
+            modifier = Modifier.padding(top = 28.dp)
+        )
+        Text(
+            stringResource(R.string.fading_hint),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        SwitchRow(stringResource(R.string.fade_auto_title), settings.fadeAuto) { settings.fadeAuto = it }
+        if (!settings.fadeAuto) {
+            Aid.entries.forEach { aid ->
+                SwitchRow(stringResource(aid.nameRes), settings.fadeOn(aid)) { settings.setFade(aid, it) }
+            }
+        }
+
+        // When playing stops by itself, and the running man on the graph
+        Spacer(Modifier.height(16.dp))
+        AutoStopSlider(settings.autoStopSec) { settings.autoStopSec = it }
+        SwitchRow(stringResource(R.string.runner_title), settings.practiceRunner) { settings.practiceRunner = it }
+        Text(
+            stringResource(R.string.runner_hint),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
 
         LevelSlider(R.string.volume_click, settings.clickVolume, { settings.clickVolume = it }) {

@@ -1657,7 +1657,7 @@ private fun DrawScope.drawSurprise(s: Surprise, c: Offset, scale: Float, alpha: 
 }
 
 /** What the running man looks like at one moment. */
-private enum class ManShape { STAND, AIR, RUN, CLIMB, LEAN_BACK, SLIP, WAVE, CROUCH }
+internal enum class ManShape { STAND, AIR, RUN, CLIMB, LEAN_BACK, SLIP, WAVE, CROUCH }
 
 /**
  * Where the man is ([at]: a time on the wave's timeline; [level]: 0 on top of a wave, 1 down
@@ -1723,22 +1723,7 @@ private fun DrawScope.drawRunningMan(p: TwoPlayer, now: Long, x: (Double) -> Flo
     val h = 22.dp.toPx() * (if (pose.shape == ManShape.CROUCH) 0.82f else 1f)
     val foot = Offset(x(pose.at), high + (low - high) * pose.level - pose.lift.dp.toPx())
     if (foot.x < -h || foot.x > size.width + h) return
-    val s = sin(pose.phase * 2f * PI.toFloat())
-    // Hands and feet, in units of his height, from his feet (x forward, y down)
-    val (arms, legs) = when (pose.shape) {
-        ManShape.STAND -> floatArrayOf(-0.22f, -0.52f, 0.22f, -0.52f) to floatArrayOf(-0.17f, 0f, 0.17f, 0f)
-        ManShape.AIR -> floatArrayOf(-0.24f, -0.98f, 0.24f, -0.98f) to floatArrayOf(-0.1f, -0.12f, 0.1f, -0.12f)
-        ManShape.RUN -> floatArrayOf(-0.22f * s, -0.56f, 0.22f * s, -0.56f) to
-            floatArrayOf(0.22f * s, -0.06f * maxOf(0f, s), -0.22f * s, -0.06f * maxOf(0f, -s))
-        ManShape.CLIMB -> floatArrayOf(0.2f, -1.0f + 0.08f * s, 0.28f, -0.92f - 0.08f * s) to
-            floatArrayOf(0.12f, -0.14f * abs(s), -0.04f, 0f)
-        ManShape.LEAN_BACK -> floatArrayOf(0.32f, -0.64f, 0.28f, -0.58f) to floatArrayOf(-0.12f, 0f, 0.22f, 0f)
-        ManShape.SLIP -> floatArrayOf(-0.34f, -0.74f, 0.34f, -0.8f) to floatArrayOf(0.24f, 0f, -0.06f, 0f)
-        // One hand held high and swinging side to side, once per beat
-        ManShape.WAVE -> floatArrayOf(-0.22f, -0.52f, 0.2f + 0.14f * s, -1.02f) to floatArrayOf(-0.17f, 0f, 0.17f, 0f)
-        // Knees bent, hands low and forward: the gather before the jump
-        ManShape.CROUCH -> floatArrayOf(-0.3f, -0.3f, 0.3f, -0.3f) to floatArrayOf(-0.22f, 0f, 0.22f, 0f)
-    }
+    val (arms, legs) = manLimbs(pose.shape, pose.phase)
     drawFigure(foot, h, Ink, pose.tilt, arms, legs)
     if (p.autoUntil > 0L && now < p.autoUntil) {
         // The autoplayer is on: a rope swings around him, so it shows he is playing for the person
@@ -1754,11 +1739,33 @@ private fun DrawScope.drawRunningMan(p: TwoPlayer, now: Long, x: (Double) -> Flo
 }
 
 /**
+ * The running man's hands and feet for a [shape], in units of his height from his feet (x forward,
+ * y down); [phase] moves the running and climbing limbs. Shared with the practice graph.
+ */
+internal fun manLimbs(shape: ManShape, phase: Float): Pair<FloatArray, FloatArray> {
+    val s = sin(phase * 2f * PI.toFloat())
+    return when (shape) {
+        ManShape.STAND -> floatArrayOf(-0.22f, -0.52f, 0.22f, -0.52f) to floatArrayOf(-0.17f, 0f, 0.17f, 0f)
+        ManShape.AIR -> floatArrayOf(-0.24f, -0.98f, 0.24f, -0.98f) to floatArrayOf(-0.1f, -0.12f, 0.1f, -0.12f)
+        ManShape.RUN -> floatArrayOf(-0.22f * s, -0.56f, 0.22f * s, -0.56f) to
+            floatArrayOf(0.22f * s, -0.06f * maxOf(0f, s), -0.22f * s, -0.06f * maxOf(0f, -s))
+        ManShape.CLIMB -> floatArrayOf(0.2f, -1.0f + 0.08f * s, 0.28f, -0.92f - 0.08f * s) to
+            floatArrayOf(0.12f, -0.14f * abs(s), -0.04f, 0f)
+        ManShape.LEAN_BACK -> floatArrayOf(0.32f, -0.64f, 0.28f, -0.58f) to floatArrayOf(-0.12f, 0f, 0.22f, 0f)
+        ManShape.SLIP -> floatArrayOf(-0.34f, -0.74f, 0.34f, -0.8f) to floatArrayOf(0.24f, 0f, -0.06f, 0f)
+        // One hand held high and swinging side to side, once per beat
+        ManShape.WAVE -> floatArrayOf(-0.22f, -0.52f, 0.2f + 0.14f * s, -1.02f) to floatArrayOf(-0.17f, 0f, 0.17f, 0f)
+        // Knees bent, hands low and forward: the gather before the jump
+        ManShape.CROUCH -> floatArrayOf(-0.3f, -0.3f, 0.3f, -0.3f) to floatArrayOf(-0.22f, 0f, 0.22f, 0f)
+    }
+}
+
+/**
  * A little stick figure standing at [foot], [h] tall, leaning by [tilt] degrees (+ = forward).
  * [arms] and [legs] are the two hands and the two feet as x, y pairs in units of [h] from his
  * feet; [headDrop] lowers the head (a sad figure).
  */
-private fun DrawScope.drawFigure(
+internal fun DrawScope.drawFigure(
     foot: Offset, h: Float, color: Color, tilt: Float,
     arms: FloatArray, legs: FloatArray, headDrop: Float = 0f
 ) {
