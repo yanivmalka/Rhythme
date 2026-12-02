@@ -757,15 +757,6 @@ fun RhythmPlayScreen(
                     delay(noteMs)
                     if (isPlaying && !adjusting) audioManager.playRestCue(settings.restPitch, volumeGain(settings.restVolume) * fader.level(Aid.SOUND), autoHz = settings.baseHz)
                 }
-                // Harmonic moves: in the rest before a new key, a soft leading tone that resolves
-                // into its first note
-                val lead = pendingLeadHz
-                if (lead != null && soundOn()) scope.launch {
-                    delay(noteMs + g.restMs / 3)
-                    if (isPlaying && !adjusting && pendingLeadHz == lead) {
-                        audioManager.playChime(doubleArrayOf(lead), level = 0.16 * fader.level(Aid.SOUND))
-                    }
-                }
                 if (demoMode) {
                     if (vibOn()) hapticManager.cue()
                     val hz = nextNoteHz() // the scale walks on (and the diagram with it) even when the sound has faded
@@ -778,6 +769,16 @@ fun RhythmPlayScreen(
                     if (lightOn()) scope.launch {
                         flash.snapTo(1f)
                         flash.animateTo(0f, animationSpec = tween(durationMillis = 350))
+                    }
+                }
+                // Harmonic moves: in the rest before a new key, a soft leading tone that resolves
+                // into its first note (read after this note was taken, so the plan made on it counts)
+                val lead = pendingLeadHz
+                val leadAfter = noteMs + g.restMs / 3
+                if (lead != null && soundOn()) scope.launch {
+                    delay(leadAfter)
+                    if (isPlaying && !adjusting && pendingLeadHz == lead) {
+                        audioManager.playChime(doubleArrayOf(lead), level = 0.16 * fader.level(Aid.SOUND))
                     }
                 }
             }
@@ -1609,7 +1610,7 @@ fun RhythmPlayScreen(
                         guideAlpha = fader.level(Aid.PULSE),
                         overlay = if (!settings.practiceRunner) null else { x, high, low ->
                             val t = now()
-                            runner.carry(t, t - GRAPH_NOW_AT * currentWindowMs, guideAt(t))
+                            runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))
                             with(runner) { draw(t, x, high, low) }
                         },
                         modifier = Modifier

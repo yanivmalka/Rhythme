@@ -20,7 +20,7 @@ private const val P_SLIP_MS = 380L
 private const val P_RUN_MS = 420L
 private const val P_CLIMB_MS = 300L
 
-private class RunnerPose(val at: Double, val level: Float, val lift: Float, val tilt: Float, val shape: ManShape, val phase: Float)
+internal class RunnerPose(val at: Double, val level: Float, val lift: Float, val tilt: Float, val shape: ManShape, val phase: Float)
 
 /** Where the man is and what he does; times are on the graph's timeline (SystemClock.uptimeMillis). */
 class PracticeRunner {
