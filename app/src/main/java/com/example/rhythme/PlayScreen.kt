@@ -130,6 +130,7 @@ internal val OCTAVE_RANGE = -2..2
 private const val GOOD_WINDOW = 0.13f      // +/-13% of target = the 80% accuracy bar in ProgressManager
 private const val ONSET_TOLERANCE = 0.2f   // press within 20% of a beat counts as "on the beat"
 private const val TEMPO_SETTLE_MS = 500L   // tempo controls apply once they rest this long
+private const val PREVIEW_SETTLE_MS = 300L // a dragged value rests this long before its rhythm is shown
 private const val CHANGE_LEAD_MS = 450L    // after a change of tempo or note: the change sound, then beat 1
 private const val IDLE_RESET_MS = 10_000L  // idle this long: hint and full beat come back
 private const val HOLDS_TO_HIDE_HINT = 2
@@ -752,6 +753,33 @@ fun RhythmPlayScreen(
         }
     }
 
+    // While a change is being dragged, the chosen rhythm is shown by every sense that is on: the
+    // note sounds, the motor buzzes and the pad lights for the note's length, then the rest is
+    // quiet, over and over. It starts again (after a short settle) whenever the value moves on.
+    var previewLit by remember { mutableStateOf(false) }
+    LaunchedEffect(adjusting, playBpm, targetMs, restMs) {
+        if (!adjusting) return@LaunchedEffect
+        try {
+            delay(PREVIEW_SETTLE_MS)
+            while (true) {
+                if (systemSoundOn()) {
+                    audioManager.frequency = settings.baseHz
+                    audioManager.startTone(0.35f)
+                }
+                if (vibOn()) hapticManager.vibrate(targetMs, 200)
+                previewLit = lightOn()
+                delay(targetMs)
+                audioManager.stopTone()
+                previewLit = false
+                delay(restMs)
+            }
+        } finally {
+            previewLit = false
+            audioManager.stopTone()
+            hapticManager.stop()
+        }
+    }
+
     // Ripple ring on each beat (the circle itself never moves)
     LaunchedEffect(beatTick) {
         if (beatTick > 0) {
@@ -1328,8 +1356,10 @@ fun RhythmPlayScreen(
                                 var last = down.position
                                 var moved = 0f
                                 var sliding = false
-                                var vertical = true // axis of this slide, fixed once it starts
-                                var stepAcc = 0f
+                                // Once sliding, both ways work without lifting the finger: up/down = tempo,
+                                // sideways = the note, each with its own count
+                                var stepAccY = 0f
+                                var stepAccX = 0f
                                 val slideStartPx = 36.dp.toPx() // this far before the pad turns into a joystick
                                 val stepPx = 40.dp.toPx() // one tempo mark per 40 dp, like the << >> buttons
                                 val noteStepPx = 50.dp.toPx() // one note value per 50 dp
@@ -1380,16 +1410,15 @@ fun RhythmPlayScreen(
                                         val ay = kotlin.math.abs(total.y)
                                         if (!sliding && maxOf(ax, ay) > slideStartPx && maxOf(ax, ay) > 1.6f * minOf(ax, ay)) {
                                             sliding = true
-                                            vertical = ay >= ax
                                             // Now a joystick, not a note: everything stops, the wave and the
                                             // score are cleared, and the graph shows the new rhythm until the finger lifts
                                             beginAdjust()
                                         }
-                                        if (sliding && vertical) {
-                                            stepAcc -= d.y // up = faster
-                                            val steps = (stepAcc / stepPx).toInt()
+                                        if (sliding) {
+                                            stepAccY -= d.y // up = faster
+                                            val steps = (stepAccY / stepPx).toInt()
                                             if (steps != 0) {
-                                                stepAcc -= steps * stepPx
+                                                stepAccY -= steps * stepPx
                                                 repeat(kotlin.math.abs(steps)) { jumpMark(if (steps > 0) 1 else -1) }
                                             }
                                             // Finger resting near the top/bottom border keeps jumping tempo marks
@@ -1399,12 +1428,11 @@ fun RhythmPlayScreen(
                                             val newDir = if (dist >= edgeRadius && kotlin.math.abs(lean) > 0.5f) (if (lean > 0) 1 else -1) else 0
                                             if (newDir != edgeDir) edgeRepeats = 0
                                             edgeDir = newDir
-                                        } else if (sliding) {
-                                            stepAcc += d.x * sliderSign // toward the longer notes, as laid out in the picker
-                                            val steps = (stepAcc / noteStepPx).toInt()
-                                            if (steps != 0) {
-                                                stepAcc -= steps * noteStepPx
-                                                repeat(kotlin.math.abs(steps)) { stepNote(if (steps > 0) 1 else -1) }
+                                            stepAccX += d.x * sliderSign // toward the longer notes, as laid out in the picker
+                                            val noteSteps = (stepAccX / noteStepPx).toInt()
+                                            if (noteSteps != 0) {
+                                                stepAccX -= noteSteps * noteStepPx
+                                                repeat(kotlin.math.abs(noteSteps)) { stepNote(if (noteSteps > 0) 1 else -1) }
                                             }
                                         }
                                         change.consume()
@@ -1459,7 +1487,14 @@ fun RhythmPlayScreen(
                                 }
                                 val result = HoldResult(heldMs, currentTargetMs, accuracy, onsetMs)
                                 if (presses.isNotEmpty()) {
-                                    presses[presses.lastIndex] = PressMark(startTime, releaseTime, result.ratio)
+                                    // The guide's note it was played against, so the graph can judge the
+                                    // press and the release apart
+                                    val g = guideAt(startTime)
+                                    val noteFrom = g?.nearestNoteStart(startTime)
+                                    presses[presses.lastIndex] = PressMark(
+                                        startTime, releaseTime, result.ratio,
+                                        noteFrom = noteFrom, noteTo = if (g != null && noteFrom != null) noteFrom + g.noteMs else null
+                                    )
                                 }
                                 lastResult = result
                                 runner.release(releaseTime, result.ratio)
@@ -1652,6 +1687,7 @@ fun RhythmPlayScreen(
                                 val glow = (if (demoMode) 1f else 0.35f + 0.65f * look.fraction) * lightLevel // dim to bright, like the tone
                                 drawRect(lerp(below, look.fill, glow), topLeft = Offset(0f, top), size = Size(size.width, size.height - top))
                             }
+                            if (previewLit) drawRect(lerp(PadBlue, FillBlue, lightLevel)) // a change being dragged: the new rhythm's note
                             val f = flash.value
                             if (f > 0f) drawRect(Color.White.copy(alpha = 0.55f * f * flashLevel)) // demo: a note starts
                             val tf = touchFlash.value
@@ -1733,7 +1769,7 @@ fun RhythmPlayScreen(
                         futureVisible = PULSE_AHEAD[fader.stage(Aid.PULSE)],
                         overlay = if (!settings.practiceRunner) null else { x, high, low ->
                             val t = now()
-                            runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))
+                            runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t), holding = isHolding)
                             with(runner) { draw(t, x, high, low) }
                         },
                         modifier = Modifier
@@ -1759,6 +1795,7 @@ fun RhythmPlayScreen(
                                 Switch(checked = settings.practiceRunner, onCheckedChange = { settings.practiceRunner = it })
                             }
                             FadeSwitches(settings, Aid.PULSE)
+                            ErrorLegend()
                         }
                     }
                     val runnerDesc = stringResource(R.string.runner_title)
@@ -2825,5 +2862,31 @@ private fun TempoSliderPopup(
                 )
             }
         }
+    }
+}
+
+/** What the colors on the graph mean: press mistakes warm, release mistakes violet. */
+@Composable
+private fun ErrorLegend() {
+    @Composable
+    fun Dot(c: Color) = Box(Modifier.padding(horizontal = 4.dp).size(10.dp).clip(CircleShape).background(c))
+    Text(stringResource(R.string.legend_title), fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+        Dot(com.example.rhythme.ui.theme.Hit)
+        Text(stringResource(R.string.legend_good), fontSize = 12.sp)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.legend_press), fontSize = 12.sp, modifier = Modifier.width(64.dp))
+        Dot(pressErrorColor(ErrorLevel.IMPROVE))
+        Text(stringResource(R.string.legend_improve), fontSize = 12.sp)
+        Dot(pressErrorColor(ErrorLevel.WRONG))
+        Text(stringResource(R.string.legend_wrong), fontSize = 12.sp)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.legend_release), fontSize = 12.sp, modifier = Modifier.width(64.dp))
+        Dot(releaseErrorColor(ErrorLevel.IMPROVE))
+        Text(stringResource(R.string.legend_improve), fontSize = 12.sp)
+        Dot(releaseErrorColor(ErrorLevel.WRONG))
+        Text(stringResource(R.string.legend_wrong), fontSize = 12.sp)
     }
 }

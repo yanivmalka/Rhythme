@@ -39,6 +39,12 @@
     <string name="cd_stop">עצירת פעמה</string>
     <string name="cd_tempo_prev">סימון הקצב הקודם</string>
     <string name="cd_tempo_next">סימון הקצב הבא</string>
+    <string name="legend_title">הצבעים בגרף</string>
+    <string name="legend_good">בזמן</string>
+    <string name="legend_press">לחיצה</string>
+    <string name="legend_release">עזיבה</string>
+    <string name="legend_improve">טעון שיפור</string>
+    <string name="legend_wrong">שגוי</string>
     <string name="cd_tempo_slider">קצב: פתיחת הסליידר</string>
     <string name="tempo_slider_hint">גרירה: כל קצב. השם מהבהב בהגעה לסימון קצב.</string>
     <string name="cd_tempo_minus">לאט יותר</string>

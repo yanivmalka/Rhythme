@@ -9,6 +9,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.example.rhythme.ui.theme.Ink
+import com.example.rhythme.ui.theme.Hit
+import com.example.rhythme.ui.theme.Miss
+import com.example.rhythme.ui.theme.Near
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -38,8 +41,48 @@ data class GuideAnchor(val at: Long, val noteMs: Long, val restMs: Long, val unt
         at + ((t - at).toDouble() / cycleMs).roundToLong().coerceAtLeast(0) * cycleMs
 }
 
-/** One press on the pad. [to] is null while the finger is still down; [ratio] = held / target once scored. */
-data class PressMark(val from: Long, val to: Long?, val ratio: Float?)
+/**
+ * One press on the pad. [to] is null while the finger is still down; [ratio] = held / target once
+ * scored. [noteFrom]..[noteTo]: the guide's note it was played against (null: none to compare).
+ */
+data class PressMark(val from: Long, val to: Long?, val ratio: Float?, val noteFrom: Long? = null, val noteTo: Long? = null)
+
+/** How far off a press or a release was: right, needs improving, or plainly wrong. */
+enum class ErrorLevel { GOOD, IMPROVE, WRONG }
+
+/** The press against the note's start: [errMs] + = late. */
+fun pressError(errMs: Long, noteMs: Long): ErrorLevel {
+    val e = abs(errMs)
+    return when {
+        e <= 40L -> ErrorLevel.GOOD
+        e <= maxOf(100L, noteMs / 5) -> ErrorLevel.IMPROVE
+        else -> ErrorLevel.WRONG
+    }
+}
+
+/** The release against the note's end: [errMs] + = held past it. */
+fun releaseError(errMs: Long, noteMs: Long): ErrorLevel {
+    val e = abs(errMs)
+    return when {
+        e <= maxOf(40L, noteMs * 13 / 100) -> ErrorLevel.GOOD
+        e <= maxOf(120L, noteMs * 30 / 100) -> ErrorLevel.IMPROVE
+        else -> ErrorLevel.WRONG
+    }
+}
+
+/** Press mistakes in warm colors: orange to fix, coral-red wrong. */
+fun pressErrorColor(level: ErrorLevel): Color = when (level) {
+    ErrorLevel.GOOD -> Hit
+    ErrorLevel.IMPROVE -> Near
+    ErrorLevel.WRONG -> Miss
+}
+
+/** Release mistakes in cool violets: light violet to fix, deep magenta wrong. */
+fun releaseErrorColor(level: ErrorLevel): Color = when (level) {
+    ErrorLevel.GOOD -> Hit
+    ErrorLevel.IMPROVE -> com.example.rhythme.ui.theme.Palette.pick(Color(0xFFB39DFF), Color(0xFF7C5CD6))
+    ErrorLevel.WRONG -> com.example.rhythme.ui.theme.Palette.pick(Color(0xFFE05BD6), Color(0xFFA3228F))
+}
 
 /** The beat as tick marks on the time axis: pulse k is at origin + k * pulseMs, and origin is a downbeat. */
 class BeatTicks(val origin: Double, val pulseMs: Double, val pulsesPerBar: Int)
@@ -103,15 +146,20 @@ fun LiveGraph(
         drawLine(axis, Offset(edge, high - 4.dp.toPx()), Offset(edge, low), strokeWidth = thin)
         drawLine(axis, Offset(edge, high), Offset(edge + inward * 5.dp.toPx(), high), strokeWidth = thin)
 
+        // In the fog only what is coming fades: the wave that has passed (left of "now") stays
+        // clear, so the player can see against it what to improve
+        fun alphaAt(t: Double) = if (t <= t0) 1f else guideAlpha
+
         // Beat ticks under the time axis; the first beat of each bar is longer and gold
         if (beats != null && beats.pulseMs > 1.0) {
             var k = ceil((tMin - beats.origin) / beats.pulseMs).toLong()
             while (true) {
                 val t = beats.origin + k * beats.pulseMs
-                if (t > gMax) break
+                if (t > gMax && t > t0) break
                 val barStart = Math.floorMod(k, beats.pulsesPerBar.toLong()) == 0L
+                val al = alphaAt(t)
                 drawLine(
-                    if (barStart) StarGold.copy(alpha = 0.75f * guideAlpha) else Ink.copy(alpha = 0.4f * guideAlpha),
+                    if (barStart) StarGold.copy(alpha = 0.75f * al) else Ink.copy(alpha = 0.4f * al),
                     Offset(x(t), low),
                     Offset(x(t), low + (if (barStart) 8.dp else 4.dp).toPx()),
                     strokeWidth = thin
@@ -120,15 +168,17 @@ fun LiveGraph(
             }
         }
 
-        // The guide, pass 1: its notes as a soft background, then (pass 2, over the presses) its outline
-        val guideFill = Ink.copy(alpha = 0.10f * guideAlpha)
-        val guideColor = Ink.copy(alpha = 0.55f * guideAlpha)
+        // The guide, pass 1: its notes as a soft background, then (pass 2, over the presses) its
+        // outline. Drawn in two parts: the past in full, what is coming as far as the fog lets it.
         val guideStroke = 1.5.dp.toPx()
-        fun drawGuide(outline: Boolean) {
+        fun drawGuide(outline: Boolean, from: Double, until: Double, alpha: Float) {
+            if (alpha <= 0f || until <= from) return
+            val guideFill = Ink.copy(alpha = 0.10f * alpha)
+            val guideColor = Ink.copy(alpha = 0.55f * alpha)
             anchors.forEachIndexed { i, a ->
                 if (!a.active) return@forEachIndexed
-                val segStart = maxOf(a.at.toDouble(), tMin)
-                val segEnd = minOf(anchors.getOrNull(i + 1)?.at?.toDouble() ?: gMax, a.until.toDouble(), gMax)
+                val segStart = maxOf(a.at.toDouble(), from)
+                val segEnd = minOf(anchors.getOrNull(i + 1)?.at?.toDouble() ?: until, a.until.toDouble(), until)
                 if (segEnd <= segStart) return@forEachIndexed
                 var k = floor((segStart - a.at) / a.cycleMs).toLong()
                 while (true) {
@@ -154,23 +204,50 @@ fun LiveGraph(
                 }
             }
         }
-        drawGuide(outline = false)
+        fun drawGuideBoth(outline: Boolean) {
+            drawGuide(outline, tMin, minOf(t0, tMax), 1f)
+            drawGuide(outline, t0, gMax, guideAlpha)
+        }
+        drawGuideBoth(outline = false)
 
-        // The player's presses, painted over the background
+        // The player's presses, painted over the background. Once scored, the press and the release
+        // are judged apart, each in its own colors (see [pressErrorColor], [releaseErrorColor]):
+        // the stretch between the guide's note edge and the finger's is painted in that color, and
+        // the finger's edge gets a thick mark, so it shows which end to fix and how badly.
+        val edgeStroke = 3.dp.toPx()
         for (p in presses) {
             val to = (p.to?.toDouble() ?: t0).coerceAtMost(tMax)
             val from = p.from.toDouble().coerceAtLeast(tMin)
             if (to <= from) continue
             val xa = x(from)
             val xb = x(to)
-            drawRect(
-                (p.ratio?.let { scoreColor(it) } ?: FillBlue).copy(alpha = 0.7f),
-                topLeft = Offset(minOf(xa, xb), high),
-                size = Size(abs(xb - xa), low - high)
-            )
+            val judged = p.to != null && p.noteFrom != null && p.noteTo != null
+            val body = when {
+                !judged -> (p.ratio?.let { scoreColor(it) } ?: FillBlue).copy(alpha = 0.7f)
+                else -> Hit.copy(alpha = 0.45f)
+            }
+            drawRect(body, topLeft = Offset(minOf(xa, xb), high), size = Size(abs(xb - xa), low - high))
+            if (!judged) continue
+            val noteFrom = p.noteFrom!!
+            val noteTo = p.noteTo!!
+            val pTo = p.to!!
+            val noteMs = (noteTo - noteFrom).coerceAtLeast(1L)
+            fun zone(c: Color, a: Long, b: Long) {
+                val s = maxOf(minOf(a, b).toDouble(), tMin)
+                val e = minOf(maxOf(a, b).toDouble(), tMax)
+                if (e > s) drawRect(c.copy(alpha = 0.6f), topLeft = Offset(x(s), high), size = Size(x(e) - x(s), low - high))
+            }
+            val pressErr = pressError(p.from - noteFrom, noteMs)
+            val releaseErr = releaseError(pTo - noteTo, noteMs)
+            val pc = pressErrorColor(pressErr)
+            val rc = releaseErrorColor(releaseErr)
+            if (pressErr != ErrorLevel.GOOD) zone(pc, p.from, noteFrom)
+            if (releaseErr != ErrorLevel.GOOD) zone(rc, pTo, noteTo)
+            if (p.from.toDouble() >= tMin) drawLine(pc, Offset(xa, high), Offset(xa, low), strokeWidth = edgeStroke)
+            if (pTo.toDouble() <= tMax) drawLine(rc, Offset(xb, high), Offset(xb, low), strokeWidth = edgeStroke)
         }
 
-        drawGuide(outline = true)
+        drawGuideBoth(outline = true)
 
         if (still) return@Canvas // no "now", no fog, no runner: just the new rhythm
 

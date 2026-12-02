@@ -11,7 +11,8 @@ import kotlin.math.sin
 // The running man of the two-player game, on the practice graph (free play and lessons): no
 // coins or prizes here, only the run itself. He jumps onto each press, hops on a good note, leans
 // back when let go too soon, and slips and runs on to the next wave when pressed too early. With
-// no press he is carried left with his wave and, near the edge, jumps on to the next one.
+// no press he is carried left with his wave and, before it leaves the graph, slides down its end
+// and runs to one of the next waves (the next one, or two or three on, at random), as in the game.
 
 private const val P_JUMP_MS = 280L
 private const val P_HOP_MS = 360L
@@ -34,6 +35,7 @@ class PracticeRunner {
     private var standAt = 0L
     private var hopAt = 0L
     private var leanAt = 0L
+    private var runMs = P_RUN_MS // a longer way takes longer
 
     fun reset() {
         jumpAt = 0L
@@ -64,6 +66,7 @@ class PracticeRunner {
             landAt = t
             landLow = true
             runTo = nearest
+            runMs = P_RUN_MS
             standAt = nearest + guide.noteMs / 4
         } else {
             slip = false
@@ -82,21 +85,33 @@ class PracticeRunner {
     }
 
     /**
-     * No press for a while: when the wave he stands on has nearly left the graph ([leftEdge] is
-     * the time at the graph's left edge), he jumps on to the next wave of the [guide].
+     * No press for a while ([holding] = a finger is down now): when the wave he stands on is about
+     * to leave the graph ([leftEdge] is the time at the graph's left edge), he slides down its end
+     * and runs to one of the next waves of the [guide], at random, and climbs it. Before the first
+     * press he runs from the ground line to a wave ahead the same way.
      */
-    fun carry(now: Long, leftEdge: Double, guide: GuideAnchor?) {
-        if (jumpAt == 0L || guide == null || now - jumpAt < P_JUMP_MS + P_SLIP_MS + P_RUN_MS + P_CLIMB_MS) return
-        val (at, _) = where(now)
-        if (at > leftEdge + (now - leftEdge) * 0.12) return
-        val next = guide.nextNoteStart(now - guide.cycleMs / 2)
+    fun carry(now: Long, leftEdge: Double, guide: GuideAnchor?, holding: Boolean = false) {
+        if (guide == null || !guide.active || holding || now < guide.at) return
+        val first = jumpAt == 0L
+        if (!first && now - jumpAt < P_JUMP_MS + P_SLIP_MS + runMs + P_CLIMB_MS) return
+        val p = if (first) RunnerPose(now.toDouble(), 1f, 0f, 0f, ManShape.STAND, 0f) else pose(now)
+        if (p.shape != ManShape.STAND) return
+        val at = p.at
+        if (!first && at > leftEdge + (now - leftEdge) * 0.25) return // still well on screen
+        // The wave under him, and one of the next ones ahead of the "now" line
+        val under = if (at >= guide.at) guide.at + ((at.toLong() - guide.at) / guide.cycleMs) * guide.cycleMs else guide.at
+        val waveEnd = under + guide.noteMs
+        val ahead = guide.nextNoteStart(now)
+        val target = ahead + kotlin.random.Random.nextInt(3) * guide.cycleMs
         fromAt = at
-        fromLevel = 0f
+        fromLevel = p.level
         jumpAt = now
-        slip = false
-        landAt = next + guide.noteMs / 4
-        landLow = false
-        runTo = 0L
+        slip = true
+        landAt = if (first || p.level > 0.5f) at.toLong() else maxOf(waveEnd, at.toLong() + 1) // slide off its end
+        landLow = true
+        runTo = target
+        runMs = ((runTo - landAt) / 2).coerceIn(P_RUN_MS, 1500L)
+        standAt = target + guide.noteMs / 4
         hopAt = 0L
         leanAt = 0L
     }
@@ -117,11 +132,11 @@ class PracticeRunner {
             if (e < P_SLIP_MS) return RunnerPose(landAt.toDouble(), 1f, 0f, -30f * sin(PI.toFloat() * e / P_SLIP_MS), ManShape.SLIP, 0f)
             e -= P_SLIP_MS
             if (runTo > 0L) {
-                if (e < P_RUN_MS) {
-                    val f = e.toDouble() / P_RUN_MS
+                if (e < runMs) {
+                    val f = e.toDouble() / runMs
                     return RunnerPose(landAt + (runTo - landAt) * f, 1f, 0f, 8f, ManShape.RUN, e / 75f)
                 }
-                e -= P_RUN_MS
+                e -= runMs
                 if (e < P_CLIMB_MS) return RunnerPose(runTo.toDouble(), 1f - e.toFloat() / P_CLIMB_MS, 0f, 6f, ManShape.CLIMB, e / 80f)
                 base = RunnerPose(standAt.toDouble(), 0f, 0f, 0f, ManShape.STAND, 0f)
             }

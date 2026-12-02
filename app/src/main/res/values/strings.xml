@@ -41,6 +41,12 @@
     <string name="cd_stop">Stop beat</string>
     <string name="cd_tempo_prev">Previous tempo mark</string>
     <string name="cd_tempo_next">Next tempo mark</string>
+    <string name="legend_title">Colors on the graph</string>
+    <string name="legend_good">On time</string>
+    <string name="legend_press">Press</string>
+    <string name="legend_release">Release</string>
+    <string name="legend_improve">to improve</string>
+    <string name="legend_wrong">wrong</string>
     <string name="cd_tempo_slider">Tempo: open the slider</string>
     <string name="tempo_slider_hint">Drag: any tempo. The name flashes on a tempo mark.</string>
     <string name="cd_tempo_minus">Slower</string>
