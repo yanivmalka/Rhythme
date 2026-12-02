@@ -256,6 +256,7 @@ fun InstrumentScreen(settings: PlaySettings, audioManager: AudioManager, hapticM
             modifier = Modifier.padding(bottom = 8.dp)
         )
         SwitchRow(stringResource(R.string.fade_auto_title), settings.fadeAuto) { settings.fadeAuto = it }
+        Column(Modifier.padding(horizontal = 8.dp)) { FadePaceChips(settings) }
         if (!settings.fadeAuto) {
             Aid.entries.forEach { aid ->
                 SwitchRow(stringResource(aid.nameRes), settings.fadeOn(aid)) { settings.setFade(aid, it) }

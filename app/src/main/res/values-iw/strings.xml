@@ -287,7 +287,7 @@
     <string name="fade_this">לעמעם כשאני בקצב</string>
     <string name="fade_auto_title">אוטומטי: לעמעם את כל העזרים בהדרגה</string>
     <string name="fading_title">עמעום העזרים</string>
-    <string name="fading_hint">העזרים שבחרתם נחלשים עם כל החזקה מדויקת, עד שאתם מחזיקים את הקצב לבד. יוצאים מהקצב (3 החטאות מתוך 5) והם חוזרים מיד; אחרי שתי החזקות טובות העמעום ממשיך מאיפה שעצר. במצב אוטומטי נעלמים קודם האור והפולס, אחר כך המטרונום, ובסוף הרטט והצליל.</string>
+    <string name="fading_hint">העזרים שבחרתם נכנסים לערפל בארבעה שלבים, כל אחד בדרך משלו: האור זוהר פחות, ואז רק מהבהב; הגל בגרף נחלש, ואז ערפל מסתיר את מה שמגיע, עד שרק התו הבא נראה; המטרונום נחלש, ואז מקיש רק בפעימה 1, ואז רק כל תיבה שנייה; הרטט נחלש, ואז רק נקישות. כל שלב דורש רצף של החזקות טובות (עדין 6, רגיל 4, נועז 2); החטאה מתחילה את הרצף מחדש. יוצאים מהקצב (3 החטאות מתוך 5) וכל העזרים חוזרים מיד; אחרי שתי החזקות טובות הערפל חוזר, שלב אחד עדין יותר. אוטומטי: קודם האור והפולס, אחר כך המטרונום, ובסוף הרטט והצליל.</string>
     <string name="auto_stop_short">עצירה אוטומטית</string>
     <string name="auto_stop_title">עוצר לבד אחרי %1$s בלי לחיצה</string>
     <string name="auto_stop_hint">ארוך יותר: פשוט להקשיב לנגינה.</string>
@@ -305,4 +305,8 @@
     <string name="sound_mode_system">רק הצלילים של האפליקציה</string>
     <string name="sound_mode_mine">רק הלחיצה שלי</string>
     <string name="sound_mode_off">בלי צלילים</string>
+    <string name="fade_pace_title">קצב הערפל</string>
+    <string name="fade_pace_gentle">עדין</string>
+    <string name="fade_pace_steady">רגיל</string>
+    <string name="fade_pace_brave">נועז</string>
 </resources>

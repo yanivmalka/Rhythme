@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.example.rhythme.ui.theme.Ink
@@ -17,7 +18,7 @@ import kotlin.math.floor
 import kotlin.math.roundToLong
 
 /** Where "now" sits across the graph: the past before it, the upcoming guide after it. */
-const val GRAPH_NOW_AT = 0.25f // "now" a quarter in from the left: most of the graph shows what is coming
+const val GRAPH_NOW_AT = 0.6f // where the two-player screen has it: what is coming flows in from the right
 
 /**
  * A stretch of the guide rhythm: from [at] on, notes of [noteMs] alternate with rests of
@@ -60,6 +61,8 @@ fun LiveGraph(
     modifier: Modifier = Modifier,
     /** How much of the guide (the wave and the beat ticks) shows: it fades like fog as the player locks in. */
     guideAlpha: Float = 1f,
+    /** How much of what is coming the guide shows (1 = all): the fog creeps in from the right. */
+    futureVisible: Float = 1f,
     /** Drawn last, over everything (the running man): gets the time-to-x mapping, the wave's top and the ground. */
     overlay: (DrawScope.(x: (Double) -> Float, high: Float, low: Float) -> Unit)? = null
 ) {
@@ -71,6 +74,7 @@ fun LiveGraph(
         val nowX = w * GRAPH_NOW_AT
         val tMin = t0 - nowX / pxPerMs
         val tMax = t0 + (w - nowX) / pxPerMs
+        val gMax = t0 + (tMax - t0) * futureVisible.coerceIn(0f, 1f) // the guide ends where the fog starts
         // Time runs left to right in every language, as on the two-player screen: what comes
         // flows in from the right toward the "now" line
         fun x(t: Double): Float = nowX + ((t - t0) * pxPerMs).toFloat()
@@ -92,7 +96,7 @@ fun LiveGraph(
             var k = ceil((tMin - beats.origin) / beats.pulseMs).toLong()
             while (true) {
                 val t = beats.origin + k * beats.pulseMs
-                if (t > tMax) break
+                if (t > gMax) break
                 val barStart = Math.floorMod(k, beats.pulsesPerBar.toLong()) == 0L
                 drawLine(
                     if (barStart) StarGold.copy(alpha = 0.75f * guideAlpha) else Ink.copy(alpha = 0.4f * guideAlpha),
@@ -112,7 +116,7 @@ fun LiveGraph(
             anchors.forEachIndexed { i, a ->
                 if (!a.active) return@forEachIndexed
                 val segStart = maxOf(a.at.toDouble(), tMin)
-                val segEnd = minOf(anchors.getOrNull(i + 1)?.at?.toDouble() ?: tMax, a.until.toDouble(), tMax)
+                val segEnd = minOf(anchors.getOrNull(i + 1)?.at?.toDouble() ?: gMax, a.until.toDouble(), gMax)
                 if (segEnd <= segStart) return@forEachIndexed
                 var k = floor((segStart - a.at) / a.cycleMs).toLong()
                 while (true) {
@@ -158,6 +162,17 @@ fun LiveGraph(
 
         // "Now"
         drawLine(Ink.copy(alpha = 0.7f), Offset(x(t0), 0f), Offset(x(t0), h), strokeWidth = thin)
+
+        // The fog itself: a soft haze from where the guide stops to the right edge
+        if (futureVisible < 1f && guideAlpha > 0f) {
+            val fx = x(gMax)
+            val band = 28.dp.toPx()
+            drawRect(
+                Brush.horizontalGradient(listOf(Color.Transparent, Ink.copy(alpha = 0.12f)), startX = fx - band, endX = fx + band),
+                topLeft = Offset(fx - band, 0f),
+                size = Size(w - fx + band, h)
+            )
+        }
 
         overlay?.invoke(this, ::x, high, low)
     }

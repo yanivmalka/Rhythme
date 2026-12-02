@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
@@ -62,6 +63,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -102,6 +104,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -236,6 +239,7 @@ class PlaySettings(private val prefs: SharedPreferences) {
         mutableStateOf(prefs.getBoolean("fade_${a.key}", a == Aid.METRONOME && prefs.getBoolean("beat_fade", false)))
     }
     private val fadeAutoState = mutableStateOf(prefs.getBoolean("fade_auto", false))
+    private val fadePaceState = mutableStateOf(enumOr(prefs.getString("fade_pace", null), FadePace.STEADY))
     private val noteAutoState = mutableStateOf(prefs.getBoolean("note_auto", false))
     private val octaveAutoState = mutableStateOf(prefs.getBoolean("octave_auto", false))
     private val harmonicState = mutableStateOf(prefs.getBoolean("harmonic_moves", false))
@@ -293,6 +297,8 @@ class PlaySettings(private val prefs: SharedPreferences) {
     fun setFade(a: Aid, v: Boolean) { fadeFlags.getValue(a).value = v; prefs.edit().putBoolean("fade_${a.key}", v).apply() }
     /** Automatic: every aid fades, one stage after another (light and pulse, metronome, vibration and sound). */
     var fadeAuto: Boolean get() = fadeAutoState.value; set(v) { fadeAutoState.value = v; prefs.edit().putBoolean("fade_auto", v).apply() }
+    /** How quickly the aids go into the fog: good holds in a row per stage. */
+    var fadePace: FadePace get() = fadePaceState.value; set(v) { fadePaceState.value = v; prefs.edit().putString("fade_pace", v.name).apply() }
     /** The aids that fade now. */
     val fadingAids: Set<Aid> get() = if (fadeAuto) Aid.entries.toSet() else Aid.entries.filter { fadeOn(it) }.toSet()
     /** The starting note / the octave change by themselves every few rounds, like the scale. */
@@ -372,8 +378,8 @@ fun RhythmPlayScreen(
     // player's own press (its note, its bell) can each be on or off
     fun systemSoundOn() = settings.soundMode.system && fader.level(Aid.SOUND) > 0f
     fun mySoundOn() = settings.soundMode.mine && fader.level(Aid.SOUND) > 0f
-    fun vibOn() = vibrationEnabled && fader.level(Aid.VIBRATION) > (if (hapticManager.hasAmplitudeControl) 0f else 0.35f)
-    fun lightOn() = lightEnabled && fader.level(Aid.LIGHT) > 0f
+    fun vibOn() = vibrationEnabled && fader.stage(Aid.VIBRATION) < FADE_STAGES
+    fun lightOn() = lightEnabled && fader.stage(Aid.LIGHT) < FADE_STAGES
     // The pad works as a joystick: sliding changes the tempo or the note, and all sound waits meanwhile
     var adjusting by remember { mutableStateOf(false) }
     var beatInBar by remember { mutableIntStateOf(-1) } // pulse index in the bar of the last beat (0 = beat 1)
@@ -513,6 +519,19 @@ fun RhythmPlayScreen(
     var showScaleDialog by remember { mutableStateOf(false) }
     var restOpen by remember { mutableStateOf(false) } // the row of rests under the note row
     var graphMenu by remember { mutableStateOf(false) }
+    // Showing the piano or the guitar also plays that instrument; picking one of them as the
+    // sound shows it on the diagram
+    fun showGuitar(guitar: Boolean) {
+        settings.diagramGuitar = guitar
+        settings.instrument = if (guitar) Instrument.GUITAR else Instrument.PIANO
+    }
+    LaunchedEffect(settings.instrument) {
+        when (settings.instrument) {
+            Instrument.GUITAR -> settings.diagramGuitar = true
+            Instrument.PIANO -> settings.diagramGuitar = false
+            else -> {}
+        }
+    }
     // With "change the scale / the note / the octave" on, after a few passes up and down (2 to 4,
     // at random) the next note starts in a new key; with harmonic moves on, a close one (KeyMoves.kt)
     val scalePasses = remember { intArrayOf(kotlin.random.Random.nextInt(2, 5)) }
@@ -621,6 +640,7 @@ fun RhythmPlayScreen(
             else -> now.toDouble()
         }
         var n = 0
+        var bar = 0
         while (true) {
             val at = (first + n * interval).toLong()
             delay(at - SystemClock.uptimeMillis())
@@ -630,9 +650,18 @@ fun RhythmPlayScreen(
             beatTick++
             // The metronome button mutes the click; the note button mutes only the held note. While
             // the pad is used as a joystick everything waits.
+            if (beatInBar == 0) bar++
             if (adjusting) { n++; continue }
-            if (beatLevel() > 0f && settings.beatSound) audioManager.playClick(beatLevel() * volumeGain(settings.clickVolume), accent)
-            if (vibOn()) hapticManager.tick(accent)
+            // Into the fog, stage by stage: quieter, then only beat 1, then beat 1 of every other bar
+            val clickStage = fader.stage(Aid.METRONOME)
+            val clickHere = when (clickStage) {
+                0, 1 -> true
+                2 -> beatInBar == 0
+                3 -> beatInBar == 0 && bar % 2 == 1
+                else -> false
+            }
+            if (clickHere && settings.beatSound) audioManager.playClick(beatLevel() * volumeGain(settings.clickVolume), accent)
+            if (vibOn() && (fader.stage(Aid.VIBRATION) < 3 || beatInBar == 0)) hapticManager.tick(accent)
             n++
         }
     }
@@ -659,7 +688,7 @@ fun RhythmPlayScreen(
     // strong and starts over, together with the ring, the fill and the tone (see startHold).
     // In demo mode the motor is left to the guide's cue.
     fun startHoldHaptics(from: Long) {
-        if (!vibOn() || demoMode) return
+        if (!vibOn() || demoMode || fader.stage(Aid.VIBRATION) >= 2) return // stage 2 on: only the taps
         hapticManager.startHold(startTime, currentTargetMs, playFrom = from)
     }
 
@@ -976,14 +1005,17 @@ fun RhythmPlayScreen(
                 }
                 TimeSignaturePicker(timeSignature, onSelect = { settings.timeSignature = it })
                 val fading = settings.fadingAids
-                if (isPlaying && fading.isNotEmpty() && (fader.anyFaded || fader.recovering)) {
-                    val avg = fader.average(fading)
+                if (isPlaying && fading.isNotEmpty()) {
+                    // How deep into the fog, and dots for the good holds toward the next stage
+                    val depth = fader.fogDepth(fading)
+                    val dots = if (fader.recovering || depth >= 1f) "" else
+                        "  " + "●".repeat(fader.runSoFar) + "○".repeat(settings.fadePace.holdsPerStage - fader.runSoFar)
                     Text(
                         when {
                             fader.recovering -> stringResource(R.string.aids_back)
-                            avg <= 0f -> stringResource(R.string.aids_off)
-                            else -> stringResource(R.string.aids_level, (avg * 100).roundToInt())
-                        },
+                            depth >= 1f -> stringResource(R.string.aids_off)
+                            else -> stringResource(R.string.aids_level, ((1f - depth) * 100).roundToInt())
+                        } + dots,
                         fontSize = 13.sp,
                         maxLines = 1,
                         color = if (fader.recovering) com.example.rhythme.ui.theme.Near else ReleaseGreen
@@ -1037,7 +1069,7 @@ fun RhythmPlayScreen(
                         visible = settings.scaleDiagram,
                         guitar = settings.diagramGuitar,
                         onToggle = { settings.scaleDiagram = !settings.scaleDiagram },
-                        onSwitchInstrument = { settings.diagramGuitar = !settings.diagramGuitar },
+                        onSwitchInstrument = { showGuitar(!settings.diagramGuitar) },
                         onEnlarge = { showScaleDialog = true }
                     )
                 }
@@ -1050,7 +1082,7 @@ fun RhythmPlayScreen(
                 ScaleDiagramDialog(
                     settings.scale, pitchIndex, if (soundEnabled) audioManager else null,
                     guitar = settings.diagramGuitar,
-                    onGuitarChange = { settings.diagramGuitar = it },
+                    onGuitarChange = { showGuitar(it) },
                     baseHz = settings.baseHz,
                     octave = settings.octaveNumber,
                     octaveShift = settings.octaveShift,
@@ -1117,7 +1149,10 @@ fun RhythmPlayScreen(
             Spacer(modifier = Modifier.weight(1f))
 
             // Hold pad: beat ripple, progress ring, circle
+            val lightStage = fader.stage(Aid.LIGHT)
             val lightLevel = settings.lightLevel / 100f * fader.level(Aid.LIGHT)
+            // The flashes at a note's start stay bright longer than the glow: they go last
+            val flashLevel = settings.lightLevel / 100f * (if (lightStage >= 3) 0.4f else 1f)
             Box(
                 modifier = Modifier
                     .size(300.dp)
@@ -1341,7 +1376,7 @@ fun RhythmPlayScreen(
                                     val fading = settings.fadingAids
                                     if (fading.isNotEmpty()) {
                                         val good = accuracy >= 0.8f && pressOnsetError <= ONSET_TOLERANCE
-                                        fader.onHold(good, fading, settings.fadeAuto)
+                                        fader.onHold(good, fading, settings.fadeAuto, settings.fadePace)
                                     }
                                 }
 
@@ -1401,7 +1436,7 @@ fun RhythmPlayScreen(
                                 val reach = if (beatInBar == 0) 0.2f else 0.12f // beat 1 ripples further
                                 scaleX = 1f + reach * p
                                 scaleY = 1f + reach * p
-                                alpha = (1f - p) * 0.8f * fader.level(Aid.PULSE) // the pulse fades with the graph's
+                                alpha = (1f - p) * 0.8f * PULSE_ALPHA[fader.stage(Aid.PULSE)] // the pulse fades with the graph's
                             }
                             .border(width = 3.dp, color = RingBlue, shape = CircleShape)
                     )
@@ -1510,7 +1545,7 @@ fun RhythmPlayScreen(
                         .clip(CircleShape)
                         .background(PadBlue)
                         .drawBehind {
-                            if (lightOn() && isHolding) {
+                            if (lightOn() && isHolding && lightStage < 2) {
                                 val look = lapLook((now() - startTime).toFloat() / targetMs, FillBlue)
                                 val below = look.under ?: PadBlue
                                 if (look.under != null) drawRect(below)
@@ -1519,17 +1554,17 @@ fun RhythmPlayScreen(
                                 drawRect(lerp(below, look.fill, glow), topLeft = Offset(0f, top), size = Size(size.width, size.height - top))
                             }
                             val f = flash.value
-                            if (f > 0f) drawRect(Color.White.copy(alpha = 0.55f * f * lightLevel)) // demo: a note starts
+                            if (f > 0f) drawRect(Color.White.copy(alpha = 0.55f * f * flashLevel)) // demo: a note starts
                             val tf = touchFlash.value
                             if (tf > 0f) drawCircle( // demo: the player's own press
-                                StarGold.copy(alpha = tf * lightLevel),
+                                StarGold.copy(alpha = tf * flashLevel),
                                 radius = size.minDimension / 2 - 7.dp.toPx(),
                                 style = Stroke(14.dp.toPx())
                             )
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isPlaying) BarDots(timeSignature, beatInBar, Modifier.align(Alignment.BottomCenter).padding(bottom = 34.dp).alpha(fader.level(Aid.PULSE)))
+                    if (isPlaying) BarDots(timeSignature, beatInBar, Modifier.align(Alignment.BottomCenter).padding(bottom = 34.dp).alpha(PULSE_ALPHA[fader.stage(Aid.PULSE)]))
                     PadLabel(
                         holdPhase = {
                             if (!isHolding) 0 else {
@@ -1583,7 +1618,8 @@ fun RhythmPlayScreen(
                     else -> anchors.lastOrNull { it.active }
                         ?.let { BeatTicks(it.at.toDouble(), pulseMs, timeSignature.pulsesPerBar) }
                 }
-                // A long press on the graph: the running man, and whether the pulse fades
+                // A long press on the graph: the running man, and whether the pulse fades. The man
+                // also has his own small button at the graph's right end.
                 Box {
                     LiveGraph(
                         now = now,
@@ -1591,7 +1627,8 @@ fun RhythmPlayScreen(
                         presses = presses,
                         beats = beatTicks,
                         windowMs = windowMs,
-                        guideAlpha = fader.level(Aid.PULSE),
+                        guideAlpha = PULSE_ALPHA[fader.stage(Aid.PULSE)],
+                        futureVisible = PULSE_AHEAD[fader.stage(Aid.PULSE)],
                         overlay = if (!settings.practiceRunner) null else { x, high, low ->
                             val t = now()
                             runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))
@@ -1621,6 +1658,29 @@ fun RhythmPlayScreen(
                             }
                             FadeSwitches(settings, Aid.PULSE)
                         }
+                    }
+                    val runnerDesc = stringResource(R.string.runner_title)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = 2.dp)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(if (settings.practiceRunner) StarGold.copy(alpha = 0.25f) else Color.Transparent)
+                            .border(1.dp, if (settings.practiceRunner) StarGold else Ink.copy(alpha = 0.3f), CircleShape)
+                            .clickable { settings.practiceRunner = !settings.practiceRunner }
+                            .semantics {
+                                contentDescription = runnerDesc
+                                stateDescription = if (settings.practiceRunner) "on" else "off"
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.DirectionsRun,
+                            contentDescription = null,
+                            tint = if (settings.practiceRunner) StarGold else Ink.copy(alpha = 0.5f),
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
                 val result = lastResult
@@ -1832,7 +1892,27 @@ internal fun ColumnScope.FadeSwitches(settings: PlaySettings, aid: Aid) {
         Text(stringResource(R.string.fade_auto_title), fontSize = 14.sp, modifier = Modifier.weight(1f))
         Switch(checked = settings.fadeAuto, onCheckedChange = { settings.fadeAuto = it })
     }
+    FadePaceChips(settings)
 }
+
+/** The pace of the fog: gentle (6 good holds a stage), steady (4) or brave (2). */
+@Composable
+internal fun FadePaceChips(settings: PlaySettings) {
+    Text(stringResource(R.string.fade_pace_title), fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FadePace.entries.forEach { p ->
+            FilterChip(
+                selected = settings.fadePace == p,
+                onClick = { settings.fadePace = p },
+                label = { Text(stringResource(p.nameRes), fontSize = 13.sp) }
+            )
+        }
+    }
+}
+
+/** The pulse on the graph at each fog stage: how strong the wave is, and how far ahead it shows. */
+private val PULSE_ALPHA = floatArrayOf(1f, 0.8f, 0.65f, 0.5f, 0f)
+private val PULSE_AHEAD = floatArrayOf(1f, 1f, 0.5f, 0.15f, 0f)
 
 /** What the sound button lets through. */
 enum class SoundMode(@StringRes val labelRes: Int) {

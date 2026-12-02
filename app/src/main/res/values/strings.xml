@@ -291,7 +291,7 @@
     <string name="fade_this">Fade it when I\'m in rhythm</string>
     <string name="fade_auto_title">Automatic: fade all aids step by step</string>
     <string name="fading_title">Fading aids</string>
-    <string name="fading_hint">Chosen aids fade with every accurate hold, until you carry the rhythm alone. Lose it (3 misses out of 5) and they come back at once; two good holds later the fading picks up where it was. Automatic fades the light and the pulse first, then the metronome, last the vibration and the sound.</string>
+    <string name="fading_hint">Chosen aids go into the fog in four stages, each its own way: the light glows less, then only flashes; the graph\'s wave fades, then fog hides what is coming, until only the next note shows; the metronome grows quieter, then plays only beat 1, then every other bar; the vibration weakens, then only taps. Each stage takes a run of good holds in a row (gentle 6, steady 4, brave 2); a miss starts the run over. Lose the rhythm (3 misses out of 5) and every aid comes back at once; two good holds later the fog returns, a stage gentler. Automatic: the light and the pulse first, then the metronome, last the vibration and the sound.</string>
     <string name="auto_stop_short">Auto stop</string>
     <string name="auto_stop_title">Stops by itself after %1$s with no press</string>
     <string name="auto_stop_hint">Longer: just listen to it play.</string>
@@ -309,4 +309,8 @@
     <string name="sound_mode_system">Only the app\'s notes</string>
     <string name="sound_mode_mine">Only my press</string>
     <string name="sound_mode_off">No notes</string>
+    <string name="fade_pace_title">Pace of the fog</string>
+    <string name="fade_pace_gentle">Gentle</string>
+    <string name="fade_pace_steady">Steady</string>
+    <string name="fade_pace_brave">Brave</string>
 </resources>
