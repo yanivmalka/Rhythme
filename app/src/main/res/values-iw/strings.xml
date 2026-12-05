@@ -177,6 +177,12 @@
     <string name="scale_minor">מינור</string>
     <string name="scale_pentatonic">פנטטוני</string>
     <string name="scale_blues">בלוז</string>
+    <string name="scale_harmonic_minor">מינור הרמוני</string>
+    <string name="scale_ahava_raba">אהבה רבה</string>
+    <string name="scale_dorian">דורי</string>
+    <string name="scale_mixolydian">מיקסולידי</string>
+    <string name="scale_japanese">יפני</string>
+    <string name="scale_whole_tone">טון שלם</string>
     <string name="rest_pitch_title">גובה צליל ההפסקה</string>
     <string name="touch_pitch_title">גובה צליל הלחיצה שלכם</string>
     <string name="volume_tone">עוצמת התו: %1$d</string>
@@ -311,4 +317,10 @@
     <string name="fade_pace_gentle">עדין</string>
     <string name="fade_pace_steady">רגיל</string>
     <string name="fade_pace_brave">נועז</string>
+    <string name="tech_arpeggio">ארפג\'ו</string>
+    <string name="tech_inversion">היפוך</string>
+    <string name="tech_past_top">מעבר לפסגה</string>
+    <string name="tech_echo">הד</string>
+    <string name="tech_peak">שיא</string>
+    <string name="tech_low_close">סגירה נמוכה</string>
 </resources>

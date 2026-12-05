@@ -20,6 +20,9 @@ import kotlin.math.roundToLong
 /** Where "now" sits across the graph: the past before it, the upcoming guide after it. */
 const val GRAPH_NOW_AT = 0.6f // where the two-player screen has it: what is coming flows in from the right
 
+/** In the fog, the wave that has passed "now" stays, faint: enough to see what went wrong. */
+private const val PAST_IN_FOG = 0.4f
+
 /**
  * A stretch of the guide rhythm: from [at] on, notes of [noteMs] alternate with rests of
  * [restMs]. It lasts until the next anchor, or until [until] when the guide was told to stop.
@@ -70,7 +73,11 @@ fun LiveGraph(
      * gone, and this rhythm fills the whole width from the left edge (its [GuideAnchor.at] is
      * ignored), resized live as the value changes. [beats] should then count from 0.
      */
-    preview: GuideAnchor? = null
+    preview: GuideAnchor? = null,
+    /** A marker on the "now" line that moves like the player's finger: down on the wave while pressing. */
+    myMarker: Boolean = false,
+    /** A second marker, in another color, that moves like the app's own finger playing the guide. */
+    guideMarker: Boolean = false
 ) {
     Canvas(modifier) {
         val w = size.width
@@ -87,6 +94,9 @@ fun LiveGraph(
         val tMin = t0 - nowX / pxPerMs
         val tMax = t0 + (w - nowX) / pxPerMs
         val gMax = t0 + (tMax - t0) * futureVisible.coerceIn(0f, 1f) // the guide ends where the fog starts
+        // In the fog (even when the wave ahead is gone) what has passed "now" still shows, faintly
+        val fogged = guideAlpha < 1f || futureVisible < 1f
+        val pastAlpha = if (fogged) PAST_IN_FOG else guideAlpha
         // Time runs left to right in every language, as on the two-player screen: what comes
         // flows in from the right toward the "now" line
         fun x(t: Double): Float = nowX + ((t - t0) * pxPerMs).toFloat()
@@ -120,15 +130,17 @@ fun LiveGraph(
             }
         }
 
-        // The guide, pass 1: its notes as a soft background, then (pass 2, over the presses) its outline
-        val guideFill = Ink.copy(alpha = 0.10f * guideAlpha)
-        val guideColor = Ink.copy(alpha = 0.55f * guideAlpha)
+        // The guide, pass 1: its notes as a soft background, then (pass 2, over the presses) its outline.
+        // Drawn in two parts: what has passed "now" and what is coming, each with its own strength.
         val guideStroke = 1.5.dp.toPx()
-        fun drawGuide(outline: Boolean) {
+        fun drawGuidePart(outline: Boolean, lo: Double, hi: Double, alpha: Float) {
+            if (alpha <= 0f || hi <= lo) return
+            val guideFill = Ink.copy(alpha = 0.10f * alpha)
+            val guideColor = Ink.copy(alpha = 0.55f * alpha)
             anchors.forEachIndexed { i, a ->
                 if (!a.active) return@forEachIndexed
-                val segStart = maxOf(a.at.toDouble(), tMin)
-                val segEnd = minOf(anchors.getOrNull(i + 1)?.at?.toDouble() ?: gMax, a.until.toDouble(), gMax)
+                val segStart = maxOf(a.at.toDouble(), lo)
+                val segEnd = minOf(anchors.getOrNull(i + 1)?.at?.toDouble() ?: hi, a.until.toDouble(), hi)
                 if (segEnd <= segStart) return@forEachIndexed
                 var k = floor((segStart - a.at) / a.cycleMs).toLong()
                 while (true) {
@@ -153,6 +165,11 @@ fun LiveGraph(
                     k++
                 }
             }
+        }
+        fun drawGuide(outline: Boolean) {
+            if (still) { drawGuidePart(outline, tMin, gMax, 1f); return }
+            drawGuidePart(outline, tMin, t0, pastAlpha)
+            drawGuidePart(outline, t0, gMax, guideAlpha)
         }
         drawGuide(outline = false)
 
@@ -186,6 +203,54 @@ fun LiveGraph(
                 topLeft = Offset(fx - band, 0f),
                 size = Size(w - fx + band, h)
             )
+        }
+
+        // The markers on the "now" line: a triangle whose tip touches the wave while the finger is
+        // down and lifts off it when the finger is up. The player's is gold and filled; the app's
+        // (imitate mode) is a violet outline, so where they meet the player is with the app.
+        val mx = x(t0)
+        val mw = 6.dp.toPx()
+        val lifted = high - 12.dp.toPx()
+        fun marker(tipY: Float, color: Color, filled: Boolean) {
+            val tri = androidx.compose.ui.graphics.Path().apply {
+                moveTo(mx - mw, tipY - 1.6f * mw)
+                lineTo(mx + mw, tipY - 1.6f * mw)
+                lineTo(mx, tipY)
+                close()
+            }
+            if (filled) drawPath(tri, color)
+            else drawPath(tri, color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+        }
+        if (guideMarker && futureVisible >= 1f && guideAlpha > 0f) {
+            // Like the two-player screen: on the wave through a note; when it ends the finger lifts
+            // quickly, then comes down faster and faster to touch the next wave just as it starts
+            val g = anchors.lastOrNull { it.at <= t0 }?.takeIf { it.active && t0 < it.until }
+            if (g != null) {
+                val pos = (t0 - g.at) % g.cycleMs
+                val y = if (pos < g.noteMs) high else {
+                    val f = ((pos - g.noteMs).toFloat() / g.restMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                    val lift = 0.3f
+                    if (f < lift) {
+                        val u = f / lift
+                        high - (high - lifted) * (1f - (1f - u) * (1f - u) * (1f - u))
+                    } else {
+                        val v = (f - lift) / (1f - lift)
+                        val a = 3.5f
+                        lifted + (high - lifted) * ((kotlin.math.exp(a * v) - 1f) / (kotlin.math.exp(a) - 1f))
+                    }
+                }
+                marker(y, com.example.rhythme.RootViolet, filled = false)
+            }
+        }
+        if (myMarker) {
+            // Down onto the wave in a moment when pressed, up again when let go
+            val last = presses.lastOrNull()
+            val down = when {
+                last == null -> 0f
+                last.to == null -> ((t0 - last.from) / 70.0).toFloat().coerceIn(0f, 1f)
+                else -> 1f - ((t0 - last.to) / 120.0).toFloat().coerceIn(0f, 1f)
+            }
+            marker(lifted + (high - lifted) * down, StarGold, filled = true)
         }
 
         overlay?.invoke(this, ::x, high, low)

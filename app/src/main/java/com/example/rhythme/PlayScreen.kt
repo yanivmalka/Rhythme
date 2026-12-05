@@ -131,6 +131,7 @@ private const val GOOD_WINDOW = 0.13f      // +/-13% of target = the 80% accurac
 private const val ONSET_TOLERANCE = 0.2f   // press within 20% of a beat counts as "on the beat"
 private const val TEMPO_SETTLE_MS = 500L   // tempo controls apply once they rest this long
 private const val CHANGE_LEAD_MS = 450L    // after a change of tempo or note: the change sound, then beat 1
+private const val ADJUST_REST_MS = 500L    // a finger resting this long mid-drag: the new rhythm plays meanwhile
 private const val IDLE_RESET_MS = 10_000L  // idle this long: hint and full beat come back
 private const val HOLDS_TO_HIDE_HINT = 2
 private const val MIN_HOLD_MS = 60L        // shorter presses are treated as accidental
@@ -163,7 +164,15 @@ enum class Scale(@StringRes val nameRes: Int, val semitones: IntArray) {
     MAJOR(R.string.scale_major, intArrayOf(0, 2, 4, 5, 7, 9, 11, 12)),
     MINOR(R.string.scale_minor, intArrayOf(0, 2, 3, 5, 7, 8, 10, 12)),
     PENTATONIC(R.string.scale_pentatonic, intArrayOf(0, 2, 4, 7, 9, 12)),
-    BLUES(R.string.scale_blues, intArrayOf(0, 3, 5, 6, 7, 10, 12));
+    BLUES(R.string.scale_blues, intArrayOf(0, 3, 5, 6, 7, 10, 12)),
+    HARMONIC_MINOR(R.string.scale_harmonic_minor, intArrayOf(0, 2, 3, 5, 7, 8, 11, 12)),
+    /** Ahava Raba (Freygish / Phrygian dominant): the mode of Hasidic nigunim and klezmer; Hijaz in Arabic music. */
+    AHAVA_RABA(R.string.scale_ahava_raba, intArrayOf(0, 1, 4, 5, 7, 8, 10, 12)),
+    DORIAN(R.string.scale_dorian, intArrayOf(0, 2, 3, 5, 7, 9, 10, 12)),
+    MIXOLYDIAN(R.string.scale_mixolydian, intArrayOf(0, 2, 4, 5, 7, 9, 10, 12)),
+    /** Hirajoshi: a Japanese pentatonic. */
+    JAPANESE(R.string.scale_japanese, intArrayOf(0, 2, 3, 7, 8, 12)),
+    WHOLE_TONE(R.string.scale_whole_tone, intArrayOf(0, 2, 4, 6, 8, 10, 12));
 
     /** Pitch of the [step]-th note: up the scale, back down, and around again. */
     fun hz(baseHz: Double, step: Int): Double {
@@ -376,6 +385,12 @@ fun RhythmPlayScreen(
     // The aids (light, pulse, metronome, vibration, sound) can fade as the player locks in
     val fader = remember { AidFader() }
     val runner = remember { PracticeRunner() } // the running man on the graph, when it is on
+    // When to let go: a ring shrinks onto a target inside the pad; its band starts wide and narrows
+    // as the player gets it right (ReleaseRing.kt)
+    val releaseCoach = remember { ReleaseCoach() }
+    val releaseFlash = remember { Animatable(0f) }
+    var releaseHit by remember { mutableStateOf(false) }
+    var goodRun by remember { mutableIntStateOf(0) } // good releases in a row, for the man's celebrations
     fun beatLevel() = fader.level(Aid.METRONOME)
     // The sound button has four states: the app's notes (guide, rest cue, leading tone) and the
     // player's own press (its note, its bell) can each be on or off
@@ -484,6 +499,7 @@ fun RhythmPlayScreen(
         holdsSinceHint = 0
         fader.reset()
         runner.reset()
+        musicLevel.reset()
     }
 
     /**
@@ -518,7 +534,11 @@ fun RhythmPlayScreen(
 
     // Each new note takes the next step of the chosen scale (or stays on the one note)
     val scaleStep = remember { intArrayOf(0) }
-    var diagramStep by remember { mutableIntStateOf(-1) } // the note the scale diagram lights
+    // The melody: the plain scale at first, richer (arpeggios, inversions, octave moves) as the
+    // player's rhythm settles, plainer again when it slips (Melody.kt)
+    val melody = remember { MelodyWalker() }
+    val musicLevel = remember { MusicLevel() }
+    var liveNote by remember { mutableStateOf<LiveNote?>(null) } // what the scale diagram lights
     var showScaleDialog by remember { mutableStateOf(false) }
     var restOpen by remember { mutableStateOf(false) } // the row of rests under the note row
     var graphMenu by remember { mutableStateOf(false) }
@@ -553,7 +573,8 @@ fun RhythmPlayScreen(
     /** Back to the first note of the scale; nothing planned. */
     fun resetWalk() {
         scaleStep[0] = 0
-        diagramStep = -1
+        melody.reset()
+        liveNote = null
         pendingKey[0] = null
         pendingLeadHz = null
     }
@@ -575,10 +596,18 @@ fun RhythmPlayScreen(
             pendingLeadHz = null
             scaleStep[0] = 0
             scalePasses[0] = kotlin.random.Random.nextInt(2, 5)
+            melody.reset() // the new key starts from its first note
         }
-        val step = scaleStep[0]++
-        diagramStep = step
-        val hz = settings.scale.hz(settings.baseHz, step)
+        scaleStep[0]++
+        val semi = melody.next(
+            settings.scale,
+            musicLevel.level,
+            canUp = settings.octaveShift < OCTAVE_RANGE.last,
+            canDown = settings.octaveShift > OCTAVE_RANGE.first,
+            nearEnd = scaleStep[0] >= passEnd() - 4
+        )
+        liveNote = melody.current
+        val hz = settings.baseHz * Math.pow(2.0, semi / 12.0)
         // The next note starts a new key: plan it now, so its leading tone can sound in this note's rest
         if (anyAuto() && scaleStep[0] >= passEnd() && pendingKey[0] == null) {
             val k = nextKey(currentKey(), settings.scaleAuto, settings.noteAuto, settings.octaveAuto, settings.harmonicMoves, octaveDir)
@@ -593,6 +622,7 @@ fun RhythmPlayScreen(
     var beatRestart by remember { mutableIntStateOf(0) }
     fun restartFromTop() {
         resetWalk()
+        musicLevel.reset() // a new scale, note or octave is heard plain first
         if (!isPlaying) return
         val t = SystemClock.uptimeMillis()
         val start = t + timeSignature.pulseMs(playBpm).toLong()
@@ -648,6 +678,7 @@ fun RhythmPlayScreen(
         runner.reset()
         restStartedAt = 0L
         clearScore()
+        musicLevel.reset()
         val noteMs = liveNoteMs()
         val rMs = liveRestMs()
         rhythmSetup[0] = listOf(playBpm.toLong(), noteMs, rMs, settings.timeSignature)
@@ -688,6 +719,30 @@ fun RhythmPlayScreen(
             else -> 0
         }
         restartAfterChange(dir, play = true)
+    }
+    // Fine-tuning by ear and feel: while the finger still drags (pad joystick or tempo slider), once
+    // it rests for a moment the new rhythm plays, from beat 1 after the change sound. Any move stops
+    // it again, and the next rest starts it over, clean. Letting go keeps what plays.
+    var adjustResumed by remember { mutableStateOf(false) }
+    var adjustMoves by remember { mutableIntStateOf(0) }
+    /** The finger moved (or the value changed) during a drag. */
+    fun adjustMoved() {
+        if (adjustResumed && !adjusting) {
+            adjustResumed = false
+            beginAdjust()
+        }
+        adjustMoves++
+    }
+    /** The finger lifts: plays from beat 1 now, unless it already plays from a rest. */
+    fun adjustDone() {
+        if (adjusting) endAdjust()
+        adjustResumed = false
+    }
+    LaunchedEffect(adjusting, adjustMoves) {
+        if (!adjusting) return@LaunchedEffect
+        delay(ADJUST_REST_MS)
+        adjustResumed = true
+        endAdjust()
     }
     LaunchedEffect(settings.instrument) { audioManager.instrument = settings.instrument }
     // An aid that no longer fades comes back in full
@@ -1100,8 +1155,14 @@ fun RhythmPlayScreen(
                         TempoSliderPopup(
                             bpm = pendingBpm,
                             onDragStart = { beginAdjust() },
-                            onChange = { pendingBpm = it; playBpm = it },
-                            onDragEnd = { endAdjust() },
+                            onChange = {
+                                if (it != playBpm || it != pendingBpm) {
+                                    pendingBpm = it
+                                    playBpm = it
+                                    adjustMoved()
+                                }
+                            },
+                            onDragEnd = { adjustDone() },
                             onMark = { if (vibrationEnabled) hapticManager.tick(2) },
                             onDismiss = { tempoOpen = false }
                         )
@@ -1184,7 +1245,7 @@ fun RhythmPlayScreen(
             }
 
             if (settings.scale != Scale.NONE && settings.scaleDiagram) {
-                ScaleDiagramCard(settings.scale, pitchIndex, settings.octaveShift, diagramStep, guitar = settings.diagramGuitar)
+                ScaleDiagramCard(settings.scale, pitchIndex, settings.octaveShift, liveNote, guitar = settings.diagramGuitar)
             }
             if (showScaleDialog) {
                 ScaleDiagramDialog(
@@ -1194,7 +1255,8 @@ fun RhythmPlayScreen(
                     baseHz = settings.baseHz,
                     octave = settings.octaveNumber,
                     octaveShift = settings.octaveShift,
-                    liveStep = if (isPlaying) diagramStep else null // playing: show what plays, bigger
+                    live = isPlaying, // playing: show what plays, bigger
+                    liveNote = liveNote
                 ) { showScaleDialog = false }
             }
 
@@ -1330,6 +1392,8 @@ fun RhythmPlayScreen(
                                 var sliding = false
                                 var vertical = true // axis of this slide, fixed once it starts
                                 var stepAcc = 0f
+                                var nudge = 0f // travel since the last "it moved" (a trembling finger doesn't count)
+                                val nudgePx = 6.dp.toPx()
                                 val slideStartPx = 36.dp.toPx() // this far before the pad turns into a joystick
                                 val stepPx = 40.dp.toPx() // one tempo mark per 40 dp, like the << >> buttons
                                 val noteStepPx = 50.dp.toPx() // one note value per 50 dp
@@ -1341,6 +1405,7 @@ fun RhythmPlayScreen(
                                     freeNote = next
                                     lastResult = null
                                     history.clear()
+                                    adjustMoved()
                                 }
                                 // Jump to the next/previous tempo mark and apply it at once (beat + vibration follow live)
                                 fun jumpMark(dir: Int) {
@@ -1348,6 +1413,7 @@ fun RhythmPlayScreen(
                                     if (next != pendingBpm) {
                                         pendingBpm = next
                                         playBpm = next
+                                        adjustMoved()
                                     }
                                 }
                                 // Near the pad's border it keeps jumping on its own (faster the longer it stays)
@@ -1385,6 +1451,10 @@ fun RhythmPlayScreen(
                                             // score are cleared, and the graph shows the new rhythm until the finger lifts
                                             beginAdjust()
                                         }
+                                        if (sliding) {
+                                            nudge += d.getDistance()
+                                            if (nudge >= nudgePx) { nudge = 0f; adjustMoved() }
+                                        }
                                         if (sliding && vertical) {
                                             stepAcc -= d.y // up = faster
                                             val steps = (stepAcc / stepPx).toInt()
@@ -1412,6 +1482,7 @@ fun RhythmPlayScreen(
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     isHolding = false // screen went away mid-hold: silence everything
                                     adjusting = false
+                                    adjustResumed = false
                                     if (presses.isNotEmpty()) presses.removeAt(presses.lastIndex)
                                     audioManager.stopTone()
                                     audioManager.stopTone2()
@@ -1428,8 +1499,9 @@ fun RhythmPlayScreen(
                                 lastActivityAt = lastInteractionAt
                                 if (sliding) {
                                     // The joystick is let go: a change sound, then the new tempo or note
-                                    // from beat 1. A slide is never counted as a hold.
-                                    endAdjust()
+                                    // from beat 1 (or it goes on, if it already plays from a rest). A slide
+                                    // is never counted as a hold.
+                                    adjustDone()
                                     return@awaitEachGesture
                                 }
                                 if (heldMs < MIN_HOLD_MS) {
@@ -1462,7 +1534,14 @@ fun RhythmPlayScreen(
                                     presses[presses.lastIndex] = PressMark(startTime, releaseTime, result.ratio)
                                 }
                                 lastResult = result
-                                runner.release(releaseTime, result.ratio)
+                                val inBand = releaseCoach.onRelease(result.ratio)
+                                releaseHit = inBand
+                                scope.launch {
+                                    releaseFlash.snapTo(1f)
+                                    releaseFlash.animateTo(0f, animationSpec = tween(durationMillis = 450))
+                                }
+                                goodRun = if (inBand) goodRun + 1 else 0
+                                runner.release(releaseTime, result.ratio, inBand, goodRun)
                                 sessionHolds++
                                 sessionAccuracy += accuracy
                                 history.add(result)
@@ -1472,11 +1551,10 @@ fun RhythmPlayScreen(
                                 // Optional: on the beat and the right length, the chosen aids fade so the
                                 // player carries the rhythm; losing it brings them back for a while
                                 if (isPlaying) {
+                                    val good = accuracy >= 0.8f && pressOnsetError <= ONSET_TOLERANCE
                                     val fading = settings.fadingAids
-                                    if (fading.isNotEmpty()) {
-                                        val good = accuracy >= 0.8f && pressOnsetError <= ONSET_TOLERANCE
-                                        fader.onHold(good, fading, settings.fadeAuto, settings.fadePace)
-                                    }
+                                    if (fading.isNotEmpty()) fader.onHold(good, fading, settings.fadeAuto, settings.fadePace)
+                                    musicLevel.onHold(good) // the melody opens up as the rhythm settles
                                 }
 
                                 if (lesson == null) {
@@ -1677,6 +1755,19 @@ fun RhythmPlayScreen(
                     )
                 }
 
+                // When to let go: the ring shrinking onto the target band (fades with the graph's pulse)
+                Canvas(Modifier.size(240.dp)) {
+                    val t = now()
+                    drawReleaseRing(
+                        progress = if (isHolding) (t - startTime).toFloat() / targetMs else null,
+                        window = releaseCoach.window,
+                        noteMs = targetMs,
+                        flash = releaseFlash.value,
+                        flashHit = releaseHit,
+                        alpha = PULSE_ALPHA[fader.stage(Aid.PULSE)]
+                    )
+                }
+
                 // Free play bonus: stars fly out of the pad, more of them at every milestone
                 val burst = bonusBurst.value
                 if (burst > 0f && burst < 1f) {
@@ -1731,6 +1822,8 @@ fun RhythmPlayScreen(
                         preview = if (adjusting) GuideAnchor(0L, targetMs, restMs) else null,
                         guideAlpha = PULSE_ALPHA[fader.stage(Aid.PULSE)],
                         futureVisible = PULSE_AHEAD[fader.stage(Aid.PULSE)],
+                        myMarker = true,          // the player's finger on the "now" line
+                        guideMarker = demoMode,   // imitate: the app's finger too, in violet
                         overlay = if (!settings.practiceRunner) null else { x, high, low ->
                             val t = now()
                             runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))

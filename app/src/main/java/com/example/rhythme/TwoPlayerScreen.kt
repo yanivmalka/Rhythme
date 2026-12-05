@@ -1657,7 +1657,7 @@ private fun DrawScope.drawSurprise(s: Surprise, c: Offset, scale: Float, alpha: 
 }
 
 /** What the running man looks like at one moment. */
-internal enum class ManShape { STAND, AIR, RUN, CLIMB, LEAN_BACK, SLIP, WAVE, CROUCH }
+internal enum class ManShape { STAND, AIR, RUN, CLIMB, LEAN_BACK, SLIP, WAVE, CROUCH, CHEER, DANCE, HIPS, STOMP, SHRUG, STRETCH }
 
 /**
  * Where the man is ([at]: a time on the wave's timeline; [level]: 0 on top of a wave, 1 down
@@ -1757,6 +1757,19 @@ internal fun manLimbs(shape: ManShape, phase: Float): Pair<FloatArray, FloatArra
         ManShape.WAVE -> floatArrayOf(-0.22f, -0.52f, 0.2f + 0.14f * s, -1.02f) to floatArrayOf(-0.17f, 0f, 0.17f, 0f)
         // Knees bent, hands low and forward: the gather before the jump
         ManShape.CROUCH -> floatArrayOf(-0.3f, -0.3f, 0.3f, -0.3f) to floatArrayOf(-0.22f, 0f, 0.22f, 0f)
+        // Both arms up in a V: hooray
+        ManShape.CHEER -> floatArrayOf(-0.32f, -1.05f, 0.32f, -1.05f) to floatArrayOf(-0.17f, 0f, 0.17f, 0f)
+        // Arms swing up and down in turn, feet step side to side
+        ManShape.DANCE -> floatArrayOf(-0.28f, -0.78f - 0.24f * s, 0.28f, -0.78f + 0.24f * s) to
+            floatArrayOf(-0.17f + 0.08f * s, -0.07f * maxOf(0f, s), 0.17f + 0.08f * s, -0.07f * maxOf(0f, -s))
+        // Hands on the hips, feet apart: not pleased
+        ManShape.HIPS -> floatArrayOf(-0.27f, -0.44f, 0.27f, -0.44f) to floatArrayOf(-0.22f, 0f, 0.22f, 0f)
+        // Stiff arms, one foot stamping
+        ManShape.STOMP -> floatArrayOf(-0.12f, -0.4f, 0.12f, -0.4f) to floatArrayOf(-0.17f, 0f, 0.17f, -0.2f * maxOf(0f, s))
+        // Hands thrown out to the sides: "oh, come on"
+        ManShape.SHRUG -> floatArrayOf(-0.42f, -0.82f, 0.42f, -0.82f) to floatArrayOf(-0.17f, 0f, 0.17f, 0f)
+        // Arms straight up overhead, a long stretch
+        ManShape.STRETCH -> floatArrayOf(-0.07f, -1.16f, 0.07f, -1.16f) to floatArrayOf(-0.12f, 0f, 0.12f, 0f)
     }
 }
 

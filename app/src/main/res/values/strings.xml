@@ -181,6 +181,12 @@
     <string name="scale_minor">Minor</string>
     <string name="scale_pentatonic">Pentatonic</string>
     <string name="scale_blues">Blues</string>
+    <string name="scale_harmonic_minor">Harmonic minor</string>
+    <string name="scale_ahava_raba">Ahava Raba</string>
+    <string name="scale_dorian">Dorian</string>
+    <string name="scale_mixolydian">Mixolydian</string>
+    <string name="scale_japanese">Japanese</string>
+    <string name="scale_whole_tone">Whole tone</string>
     <string name="rest_pitch_title">Pitch of the rest sound</string>
     <string name="touch_pitch_title">Pitch of your press sound</string>
     <string name="volume_tone">Volume of the note: %1$d</string>
@@ -315,4 +321,10 @@
     <string name="fade_pace_gentle">Gentle</string>
     <string name="fade_pace_steady">Steady</string>
     <string name="fade_pace_brave">Brave</string>
+    <string name="tech_arpeggio">Arpeggio</string>
+    <string name="tech_inversion">Inversion</string>
+    <string name="tech_past_top">Past the top</string>
+    <string name="tech_echo">Echo</string>
+    <string name="tech_peak">Peak</string>
+    <string name="tech_low_close">Low close</string>
 </resources>
