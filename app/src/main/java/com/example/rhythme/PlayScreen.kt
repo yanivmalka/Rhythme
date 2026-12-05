@@ -385,6 +385,7 @@ fun RhythmPlayScreen(
     // The aids (light, pulse, metronome, vibration, sound) can fade as the player locks in
     val fader = remember { AidFader() }
     val runner = remember { PracticeRunner() } // the running man on the graph, when it is on
+    val musicLevel = remember { MusicLevel() } // how rich the melody may be (Melody.kt)
     // When to let go: a ring shrinks onto a target inside the pad; its band starts wide and narrows
     // as the player gets it right (ReleaseRing.kt)
     val releaseCoach = remember { ReleaseCoach() }
@@ -537,7 +538,6 @@ fun RhythmPlayScreen(
     // The melody: the plain scale at first, richer (arpeggios, inversions, octave moves) as the
     // player's rhythm settles, plainer again when it slips (Melody.kt)
     val melody = remember { MelodyWalker() }
-    val musicLevel = remember { MusicLevel() }
     var liveNote by remember { mutableStateOf<LiveNote?>(null) } // what the scale diagram lights
     var showScaleDialog by remember { mutableStateOf(false) }
     var restOpen by remember { mutableStateOf(false) } // the row of rests under the note row
