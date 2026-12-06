@@ -259,7 +259,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
      */
     fun autoTick(now: Long, guide: GuideAnchor?, enabled: Boolean) {
         if (!enabled || guide == null) {
-            if (!enabled) lastUserAt = maxOf(lastUserAt, now - AUTO_AFTER_MS / 2) // not straight away when it resumes
+            if (!enabled) lastUserAt = now // the few seconds count from when it resumes
             auto = false
             return
         }
