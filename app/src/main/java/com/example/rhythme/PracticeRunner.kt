@@ -30,8 +30,11 @@ import kotlin.random.Random
 // Auto mode: when the player only listens (no press for a few seconds while the music plays) he
 // turns another color, a gold rope swings around him, and he plays by himself: a right jump onto
 // every note, in time. Nothing is marked on the graph, it is only a show. Optionally a second
-// little man joins him then, and the two clown about on the waves together: both make it, one
-// misses and the other cheers him on, one rides on the other's shoulders, leapfrog...
+// little man joins him then. The mate plays apart, on the older waves: he has his own "now" line,
+// dashed, toward the left of the graph, and jumps there on each wave as it passes, a few seconds
+// after the first man. Now and then they meet: the first man, carried along, drops down onto the
+// mate's waves and runs back to his own place; or the mate runs ahead to the first man's wave and
+// later jumps back to his line.
 //
 // At a fast tempo the jumps get a ride or a trick, a few notes at a time: a paper plane, a
 // motorbike, a pogo stick, rolled up into a bouncing ball, a cartwheel or a flip.
@@ -87,8 +90,10 @@ private val BECKON = Gesture(ManShape.WAVE, 700, cycles = 3f)  // "come on, up h
 /** How he gets from a wave about to leave the graph to the next one. */
 private enum class Carry { JUMP, FALL, WAVE_THEN_JUMP }
 
-/** What the two men do on one note in auto mode. */
-private enum class Act { TOGETHER, MATE_MISSES, LEAD_MISSES, SHOULDERS, LEAPFROG }
+/** Where the mate's own "now" line is, as a share of the graph's past (0 = left edge, 1 = the now line). */
+private const val MATE_LINE = 0.45f
+/** A run across the graph (a meeting between the two): slower than a run to the next wave. */
+private const val LONG_RUN_MS = 1000L
 
 /** Where the man is and what he does; times are on the graph's timeline (SystemClock.uptimeMillis). */
 class PracticeRunner(private val rnd: Random = Random, private val isMate: Boolean = false) {
@@ -123,9 +128,10 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     private var autoReleaseAt = 0L
     private var autoStreak = 0
     private val mate: PracticeRunner by lazy { PracticeRunner(rnd, isMate = true) }
-    private var act = Act.TOGETHER
-    private var actUntil = 0L
-    private var mateShift = 0f // where the mate stands, in ms along the wave from the lead (behind < 0)
+    private var lag = 0L               // how far behind the first man the mate lives (ms of the timeline)
+    private var mateLastNote = Long.MIN_VALUE
+    private var visiting = false       // the first man lets his wave carry him to the mate's
+    private var runMs = P_RUN_MS
 
     fun reset(t: Long = SystemClock.uptimeMillis()) {
         jumpAt = 0L
@@ -159,6 +165,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         plan = null
         lastEventAt = t
         pickStyle(guide)
+        runMs = P_RUN_MS
         flyMs = if (guide == null) P_JUMP_MS else minOf(P_JUMP_MS, maxOf(140L, guide.cycleMs / 2))
         arc = 16f * arcScale * when (style) {
             Style.POGO -> 1.5f
@@ -216,6 +223,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         lastEventAt = now
         flyMs = minOf(P_JUMP_MS, maxOf(140L, guide.cycleMs / 2))
         arc = 10f
+        runMs = P_RUN_MS
         slip = true
         landLow = true
         landAt = note - minOf(guide.restMs / 2, 200L)
@@ -251,7 +259,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     }
 
     private fun busy(now: Long): Boolean =
-        jumpAt == 0L || now - jumpAt < flyMs + P_SLIP_MS + P_RUN_MS + P_CLIMB_MS + P_FALL_MS
+        jumpAt == 0L || now - jumpAt < flyMs + P_SLIP_MS + runMs + P_CLIMB_MS + P_FALL_MS
 
     /**
      * Auto mode, called every frame: [enabled] while the music plays and the finger is off the pad.
@@ -266,72 +274,89 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         if (!auto && now - lastUserAt >= AUTO_AFTER_MS) {
             auto = true
             autoStreak = 0
-            mateShift = -(guide.noteMs / 4).toFloat()
+            visiting = false
             if (duo) mate.jumpAt = 0L
         }
         if (!auto) return
         val n = guide.nearestNoteStart(now)
         if (n >= guide.at && now >= n && now - n < 150 && n != lastAutoNote) {
             lastAutoNote = n
-            autoNote(now, n, guide)
+            if (duo && !visiting && lag > guide.cycleMs && rnd.nextFloat() < 0.07f) {
+                visiting = true // this time he stays on his wave and lets it carry him to the mate
+            }
+            if (!visiting) {
+                jump(now, guide)
+                autoReleaseAt = n + guide.noteMs
+            }
         }
         if (autoReleaseAt > 0L && now >= autoReleaseAt) {
             autoReleaseAt = 0L
-            if (!(duo && act == Act.LEAD_MISSES)) {
-                autoStreak++
-                if (rnd.nextFloat() < 0.45f || isMilestone(autoStreak)) release(now, 1f, true, autoStreak)
+            autoStreak++
+            if (rnd.nextFloat() < 0.45f || isMilestone(autoStreak)) release(now, 1f, true, autoStreak)
+        }
+        if (duo) mateTick(now, guide)
+    }
+
+    /**
+     * The mate, living [lag] behind: he jumps on each wave as it passes his dashed line. Now and then
+     * he runs ahead to the first man's wave; when the first man comes visiting, they meet.
+     */
+    private fun mateTick(now: Long, guide: GuideAnchor) {
+        val mt = now - lag
+        val (leadAt, _) = where(now)
+        if (visiting && !busy(now) && leadAt <= mt + guide.noteMs / 2) {
+            // Carried down to the mate's waves: he drops off, and runs back to his own place
+            visiting = false
+            fromAt = leadAt
+            fromLevel = 0f
+            jumpAt = now
+            fall = true
+            slip = true
+            landAt = leadAt.toLong()
+            landLow = true
+            runTo = guide.nextNoteStart(now)
+            standAt = runTo + guide.noteMs / 4
+            runMs = LONG_RUN_MS
+            gesture = null
+            lastEventAt = now
+            mate.start(if (rnd.nextBoolean()) Gesture(ManShape.SHRUG, 650) else BECKON, mt)
+            return
+        }
+        if (mt < guide.at) return
+        val n = guide.nearestNoteStart(mt)
+        if (mt >= n && mt - n < 150 && n != mateLastNote) {
+            mateLastNote = n
+            val r = rnd.nextFloat()
+            when {
+                r < 0.06f && !visiting -> { // off to the first man's wave, running
+                    mate.runTo(mt, guide.nextNoteStart(now), guide)
+                    start(BECKON, now)
+                }
+                r < 0.18f -> mate.missOnto(mt, n, guide) // he misses, slips, and climbs on
+                else -> {
+                    mate.jump(mt, guide)
+                    if (rnd.nextFloat() < 0.3f) mate.start(HAPPY.random(rnd), mt + mate.flyMs + guide.noteMs / 2)
+                }
             }
         }
     }
 
-    private fun autoNote(now: Long, note: Long, guide: GuideAnchor) {
-        if (!duo) {
-            jump(now, guide)
-            autoReleaseAt = note + guide.noteMs
-            return
-        }
-        // Two men: something different on each note, mostly both making it
-        val r = rnd.nextFloat()
-        act = when {
-            r < 0.4f -> Act.TOGETHER
-            r < 0.55f -> Act.MATE_MISSES
-            r < 0.65f -> Act.LEAD_MISSES
-            r < 0.82f -> Act.SHOULDERS
-            else -> Act.LEAPFROG
-        }
-        actUntil = note + guide.cycleMs
-        val behind = -(guide.noteMs / 4).toFloat()
-        when (act) {
-            Act.TOGETHER -> {
-                jump(now, guide)
-                mate.jump(now, guide)
-                mateShift = behind
-            }
-            Act.MATE_MISSES -> { // he makes it and calls the other one up
-                jump(now, guide)
-                start(BECKON, now + flyMs)
-                mate.missOnto(now, note, guide)
-                mateShift = 0f
-            }
-            Act.LEAD_MISSES -> { // the other way round: the mate makes it and cheers
-                missOnto(now, note, guide)
-                mate.jump(now, guide)
-                mate.start(CLOSE_VICTORY, now + mate.flyMs)
-                mateShift = (guide.noteMs / 4).toFloat()
-            }
-            Act.SHOULDERS -> { // the mate lands on his shoulders, arms up
-                jump(now, guide)
-                mate.jump(now, guide)
-                mate.start(Gesture(ManShape.CHEER, guide.noteMs.coerceAtLeast(300L), cycles = 2f), now + mate.flyMs)
-                mateShift = 0f
-            }
-            Act.LEAPFROG -> { // the mate jumps high over him and lands ahead
-                jump(now, guide, arcScale = 0.6f)
-                mate.jump(now, guide, arcScale = 2f)
-                mateShift = (guide.noteMs / 4).toFloat()
-            }
-        }
-        autoReleaseAt = note + guide.noteMs
+    /** A hop down off his wave and a long run along the ground to the wave at [target], then up it. */
+    private fun runTo(t: Long, target: Long, guide: GuideAnchor) {
+        val (at, level) = where(t)
+        fromAt = at
+        fromLevel = level
+        jumpAt = t
+        fall = true
+        slip = true
+        landAt = at.toLong()
+        landLow = true
+        runTo = target
+        standAt = target + guide.noteMs / 4
+        runMs = LONG_RUN_MS
+        gesture = null
+        plan = null
+        lastEventAt = t
     }
 
     /**
@@ -340,7 +365,9 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
      * the [guide], a different way each time. Standing about for long, he does a neutral move.
      */
     fun carry(now: Long, leftEdge: Double, guide: GuideAnchor?) {
-        if (auto && duo) mate.carry(now, leftEdge, guide)
+        lag = ((now - leftEdge) * (1f - MATE_LINE)).toLong()
+        if (auto && duo) mate.carry(now - lag, leftEdge, guide)
+        if (visiting) return // carried along on purpose
         if (busy(now) || guide == null) return
         val (at, _) = where(now)
         val span = now - leftEdge
@@ -419,11 +446,11 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
             if (e < P_SLIP_MS) return RunnerPose(landAt.toDouble(), 1f, 0f, -30f * sin(PI.toFloat() * e / P_SLIP_MS), ManShape.SLIP, 0f)
             e -= P_SLIP_MS
             if (runTo > 0L) {
-                if (e < P_RUN_MS) {
-                    val f = e.toDouble() / P_RUN_MS
+                if (e < runMs) {
+                    val f = e.toDouble() / runMs
                     return RunnerPose(landAt + (runTo - landAt) * f, 1f, 0f, 8f, ManShape.RUN, e / 75f)
                 }
-                e -= P_RUN_MS
+                e -= runMs
                 if (e < P_CLIMB_MS) return RunnerPose(runTo.toDouble(), 1f - e.toFloat() / P_CLIMB_MS, 0f, 6f, ManShape.CLIMB, e / 80f)
                 base = RunnerPose(standAt.toDouble(), 0f, 0f, 0f, ManShape.STAND, 0f)
             }
@@ -444,28 +471,27 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         val foot = Offset(x(p.at), high + (low - high) * p.level - p.lift.dp.toPx())
         val color = if (auto) Hit else Ink
         if (auto && duo) {
-            // The mate first, so the lead is drawn over him; on the shoulders he is drawn after
-            val shoulders = act == Act.SHOULDERS && now < actUntil && p.flight < 0f && !slip
-            if (!shoulders) with(mate) { drawMate(now, x, high, low, this@PracticeRunner.mateShift) }
-            drawOne(p, foot, h, color, now)
-            if (shoulders) {
-                val mp = mate.pose(now)
-                val top = foot + Offset(0f, -h * 0.98f)
-                val (arms, legs) = manLimbs(mp.shape, mp.phase)
-                drawFigure(top, h * 0.85f, MateViolet, p.tilt, arms, floatArrayOf(-0.2f, 0.05f, 0.2f, 0.05f)) // legs astride his neck
-                drawAutoRope(top, h * 0.85f, now + 300, MateViolet)
+            // The mate's own "now" line, dashed, and the mate on it (drawn first, behind)
+            val lx = x((now - lag).toDouble())
+            val dash = 4.dp.toPx()
+            var y = high - 6.dp.toPx()
+            while (y < low) {
+                drawLine(MateViolet.copy(alpha = 0.55f), Offset(lx, y), Offset(lx, minOf(y + dash, low)), 1.2.dp.toPx())
+                y += dash * 2
             }
-        } else drawOne(p, foot, h, color, now)
+            with(mate) { drawMate(now - lag, x, high, low) }
+        }
+        drawOne(p, foot, h, color, now)
         if (auto) drawAutoRope(foot, h, now, Gold)
     }
 
-    /** The mate, drawn [shiftMs] along the wave from where he really is (beside the lead, not on him). */
-    private fun DrawScope.drawMate(now: Long, x: (Double) -> Float, high: Float, low: Float, shiftMs: Float) {
-        val p = pose(now)
+    /** The mate, in his own time [mt] (behind the first man's). */
+    private fun DrawScope.drawMate(mt: Long, x: (Double) -> Float, high: Float, low: Float) {
+        val p = pose(mt)
         val h = 17.dp.toPx()
-        val foot = Offset(x(p.at + shiftMs), high + (low - high) * p.level - p.lift.dp.toPx())
-        drawOne(p, foot, h, MateViolet, now)
-        drawAutoRope(foot, h, now + 300, MateViolet)
+        val foot = Offset(x(p.at), high + (low - high) * p.level - p.lift.dp.toPx())
+        drawOne(p, foot, h, MateViolet, mt)
+        drawAutoRope(foot, h, mt + 300, MateViolet)
     }
 
     /** One man in his pose, with the ride or trick of a fast tempo. */
