@@ -32,9 +32,9 @@ import kotlin.random.Random
 // every note, in time. Nothing is marked on the graph, it is only a show. Optionally a second
 // little man joins him then. The mate plays apart, on the older waves: he has his own "now" line,
 // dashed, toward the left of the graph, and jumps there on each wave as it passes, a few seconds
-// after the first man. Now and then they meet: the first man, carried along, drops down onto the
-// mate's waves and runs back to his own place; or the mate runs ahead to the first man's wave and
-// later jumps back to his line.
+// after the first man. Now and then they meet: the first man, carried along, reaches the mate's
+// wave (sometimes they help each other there for a moment, a leg up and a cheer) and runs back to
+// his own place; or the mate runs ahead to the first man's wave and later jumps back to his line.
 //
 // At a fast tempo the jumps get a ride or a trick, a few notes at a time: a paper plane, a
 // motorbike, a pogo stick, rolled up into a bouncing ball, a cartwheel or a flip.
@@ -131,6 +131,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     private var lag = 0L               // how far behind the first man the mate lives (ms of the timeline)
     private var mateLastNote = Long.MIN_VALUE
     private var visiting = false       // the first man lets his wave carry him to the mate's
+    private var meetUntil = 0L         // together on one wave, helping each other, until then
     private var runMs = P_RUN_MS
 
     fun reset(t: Long = SystemClock.uptimeMillis()) {
@@ -275,6 +276,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
             auto = true
             autoStreak = 0
             visiting = false
+            meetUntil = 0L
             if (duo) mate.jumpAt = 0L
         }
         if (!auto) return
@@ -304,9 +306,16 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     private fun mateTick(now: Long, guide: GuideAnchor) {
         val mt = now - lag
         val (leadAt, _) = where(now)
-        if (visiting && !busy(now) && leadAt <= mt + guide.noteMs / 2) {
-            // Carried down to the mate's waves: he drops off, and runs back to his own place
+        if (visiting && meetUntil == 0L && !busy(now) && leadAt <= mt + guide.noteMs / 2 && rnd.nextBoolean()) {
+            // Together on one wave for a moment: the mate gives him a leg up, both cheer
+            meetUntil = now + 1400
+            start(Gesture(ManShape.AIR, 500, lift = 22f), now)
+            mate.start(Gesture(ManShape.CHEER, 1200, lift = 4f, cycles = 3f), mt)
+        }
+        if (visiting && !busy(now) && leadAt <= mt + guide.noteMs / 2 && (meetUntil == 0L || now >= meetUntil)) {
+            // Then apart again: he drops off, and runs back to his own place
             visiting = false
+            meetUntil = 0L
             fromAt = leadAt
             fromLevel = 0f
             jumpAt = now

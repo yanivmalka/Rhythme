@@ -323,8 +323,6 @@
     <string name="tech_echo">הד</string>
     <string name="tech_peak">שיא</string>
     <string name="tech_low_close">סגירה נמוכה</string>
-    <string name="fast_light_title">תווים מהירים מהבהבים בצבע במקום להתמלא: מתחת ל-%1$d אלפיות שנייה</string>
-    <string name="fast_light_never">תווים מהירים: תמיד למלא את העיגול</string>
     <string name="runner_pair">איש קטן נוסף (כשהוא מנגן לבד)</string>
     <string name="accent_gold">זהב</string>
     <string name="accent_ocean">ים</string>

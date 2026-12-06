@@ -327,8 +327,6 @@
     <string name="tech_echo">Echo</string>
     <string name="tech_peak">Peak</string>
     <string name="tech_low_close">Low close</string>
-    <string name="fast_light_title">Quick notes flash a color instead of filling: under %1$d ms</string>
-    <string name="fast_light_never">Quick notes: always fill the pad</string>
     <string name="runner_pair">A second little man (when he plays by himself)</string>
     <string name="accent_gold">Gold</string>
     <string name="accent_ocean">Ocean</string>
