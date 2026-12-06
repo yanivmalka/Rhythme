@@ -1,8 +1,17 @@
 package com.example.rhythme
 
+import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
+import com.example.rhythme.ui.theme.Gold
+import com.example.rhythme.ui.theme.Hit
 import com.example.rhythme.ui.theme.Ink
 import kotlin.math.PI
 import kotlin.math.abs
@@ -17,6 +26,15 @@ import kotlin.random.Random
 // him: after a good release a happy move (hop, cheer, dance, wave), with a bigger celebration on a
 // streak; after a bad one a complaint (lean back, head shake, hands on hips, stamp, shrug); and now
 // and then, standing about, a neutral one (stretch, look around).
+//
+// Auto mode: when the player only listens (no press for a few seconds while the music plays) he
+// turns another color, a gold rope swings around him, and he plays by himself: a right jump onto
+// every note, in time. Nothing is marked on the graph, it is only a show. Optionally a second
+// little man joins him then, and the two clown about on the waves together: both make it, one
+// misses and the other cheers him on, one rides on the other's shoulders, leapfrog...
+//
+// At a fast tempo the jumps get a ride or a trick, a few notes at a time: a paper plane, a
+// motorbike, a pogo stick, rolled up into a bouncing ball, a cartwheel or a flip.
 
 private const val P_JUMP_MS = 280L
 private const val P_SLIP_MS = 380L
@@ -24,8 +42,22 @@ private const val P_RUN_MS = 420L
 private const val P_CLIMB_MS = 300L
 private const val P_FALL_MS = 340L
 private const val IDLE_BEFORE_MOVE_MS = 2500L
+/** No press for this long while the music plays: he plays by himself. */
+private const val AUTO_AFTER_MS = 4000L
+/** A guide cycle (note + rest) this short or shorter counts as fast: rides and tricks. */
+private const val FAST_CYCLE_MS = 600L
 
-internal class RunnerPose(val at: Double, val level: Float, val lift: Float, val tilt: Float, val shape: ManShape, val phase: Float, val headDrop: Float = 0f)
+/** The second man's color: violet, apart from the first one and from the score colors. */
+private val MateViolet = Color(0xFF9B7BFF)
+
+/** How he jumps at a fast tempo (kept for a few notes, then another one). */
+internal enum class Style { PLANE, MOTO, POGO, BALL, CARTWHEEL, FLIP }
+
+/** [flight]: how far through a jump (0..1), or -1 when on his feet. */
+internal class RunnerPose(
+    val at: Double, val level: Float, val lift: Float, val tilt: Float, val shape: ManShape, val phase: Float,
+    val headDrop: Float = 0f, val flight: Float = -1f
+)
 
 /** One mood move: its shape for [ms], with a little bounce ([lift] dp), a sway ([tilt]° × [sways]) and limbs moving [cycles] times. */
 private class Gesture(val shape: ManShape, val ms: Long, val lift: Float = 0f, val tilt: Float = 0f, val sways: Float = 0f, val cycles: Float = 0f, val headDrop: Float = 0f)
@@ -50,12 +82,16 @@ private val NEUTRAL = listOf(
     Gesture(ManShape.STAND, 1000, tilt = 7f, sways = 2f),      // looking around
     Gesture(ManShape.WAVE, 800, cycles = 3f)
 )
+private val BECKON = Gesture(ManShape.WAVE, 700, cycles = 3f)  // "come on, up here!"
 
 /** How he gets from a wave about to leave the graph to the next one. */
 private enum class Carry { JUMP, FALL, WAVE_THEN_JUMP }
 
+/** What the two men do on one note in auto mode. */
+private enum class Act { TOGETHER, MATE_MISSES, LEAD_MISSES, SHOULDERS, LEAPFROG }
+
 /** Where the man is and what he does; times are on the graph's timeline (SystemClock.uptimeMillis). */
-class PracticeRunner(private val rnd: Random = Random) {
+class PracticeRunner(private val rnd: Random = Random, private val isMate: Boolean = false) {
     private var jumpAt = 0L   // 0 = waiting on the ground line for the first press
     private var slip = false
     private var fall = false  // this move is a fall off the wave (then the slip, run and climb)
@@ -69,15 +105,51 @@ class PracticeRunner(private val rnd: Random = Random) {
     private var gestureAt = 0L
     private var lastEventAt = 0L
     private var plan: Carry? = null
+    private var flyMs = P_JUMP_MS
+    private var arc = 16f
 
-    fun reset() {
+    // Fast tempo: the ride or trick of the jumps, for a few more notes
+    private var style: Style? = null
+    private var styleLeft = 0
+
+    // Auto mode
+    /** He plays by himself (the player only listens). */
+    var auto = false
+        private set
+    /** A second man joins him in auto mode. */
+    var duo = false
+    private var lastUserAt = 0L
+    private var lastAutoNote = Long.MIN_VALUE
+    private var autoReleaseAt = 0L
+    private var autoStreak = 0
+    private val mate: PracticeRunner by lazy { PracticeRunner(rnd, isMate = true) }
+    private var act = Act.TOGETHER
+    private var actUntil = 0L
+    private var mateShift = 0f // where the mate stands, in ms along the wave from the lead (behind < 0)
+
+    fun reset(t: Long = SystemClock.uptimeMillis()) {
         jumpAt = 0L
         gesture = null
         plan = null
+        style = null
+        styleLeft = 0
+        auto = false
+        lastUserAt = t
+        lastAutoNote = Long.MIN_VALUE
+        autoReleaseAt = 0L
+        autoStreak = 0
+        if (!isMate) mate.reset(t)
     }
 
-    /** A press at [t]; [guide] is the stretch of the guide in force then (null: none). */
+    /** A press of the player at [t]; [guide] is the stretch of the guide in force then (null: none). */
     fun press(t: Long, guide: GuideAnchor?) {
+        lastUserAt = t
+        auto = false
+        autoReleaseAt = 0L
+        jump(t, guide)
+    }
+
+    private fun jump(t: Long, guide: GuideAnchor?, arcScale: Float = 1f) {
         val (at, level) = where(t)
         fromAt = at
         fromLevel = level
@@ -86,6 +158,14 @@ class PracticeRunner(private val rnd: Random = Random) {
         gesture = null
         plan = null
         lastEventAt = t
+        pickStyle(guide)
+        flyMs = if (guide == null) P_JUMP_MS else minOf(P_JUMP_MS, maxOf(140L, guide.cycleMs / 2))
+        arc = 16f * arcScale * when (style) {
+            Style.POGO -> 1.5f
+            Style.PLANE, Style.MOTO -> 0.6f
+            Style.CARTWHEEL, Style.FLIP -> 1.3f
+            else -> 1f
+        }
         if (guide == null) { // no guide to land on: he jumps where the press is
             slip = false
             landAt = t
@@ -108,6 +188,39 @@ class PracticeRunner(private val rnd: Random = Random) {
             landLow = false
             runTo = 0L
         }
+    }
+
+    /** At a fast tempo every jump has a ride or a trick, the same one for 5 to 9 notes. */
+    private fun pickStyle(guide: GuideAnchor?) {
+        if (guide == null || guide.cycleMs > FAST_CYCLE_MS) {
+            style = null
+            styleLeft = 0
+            return
+        }
+        if (style == null || styleLeft <= 0) {
+            style = Style.entries.filter { it != style }.random(rnd)
+            styleLeft = rnd.nextInt(5, 10)
+        }
+        styleLeft--
+    }
+
+    /** A miss on purpose (auto mode, for the show): lands short of the note at [note], slips, runs and climbs. */
+    private fun missOnto(now: Long, note: Long, guide: GuideAnchor) {
+        val (at, level) = where(now)
+        fromAt = at
+        fromLevel = level
+        jumpAt = now
+        fall = false
+        gesture = null
+        plan = null
+        lastEventAt = now
+        flyMs = minOf(P_JUMP_MS, maxOf(140L, guide.cycleMs / 2))
+        arc = 10f
+        slip = true
+        landLow = true
+        landAt = note - minOf(guide.restMs / 2, 200L)
+        runTo = note
+        standAt = note + guide.noteMs / 4
     }
 
     /**
@@ -138,7 +251,88 @@ class PracticeRunner(private val rnd: Random = Random) {
     }
 
     private fun busy(now: Long): Boolean =
-        jumpAt == 0L || now - jumpAt < P_JUMP_MS + P_SLIP_MS + P_RUN_MS + P_CLIMB_MS + P_FALL_MS
+        jumpAt == 0L || now - jumpAt < flyMs + P_SLIP_MS + P_RUN_MS + P_CLIMB_MS + P_FALL_MS
+
+    /**
+     * Auto mode, called every frame: [enabled] while the music plays and the finger is off the pad.
+     * After a few seconds with no press he takes over and jumps onto every note of the [guide].
+     */
+    fun autoTick(now: Long, guide: GuideAnchor?, enabled: Boolean) {
+        if (!enabled || guide == null) {
+            if (!enabled) lastUserAt = maxOf(lastUserAt, now - AUTO_AFTER_MS / 2) // not straight away when it resumes
+            auto = false
+            return
+        }
+        if (!auto && now - lastUserAt >= AUTO_AFTER_MS) {
+            auto = true
+            autoStreak = 0
+            mateShift = -(guide.noteMs / 4).toFloat()
+            if (duo) mate.jumpAt = 0L
+        }
+        if (!auto) return
+        val n = guide.nearestNoteStart(now)
+        if (n >= guide.at && now >= n && now - n < 150 && n != lastAutoNote) {
+            lastAutoNote = n
+            autoNote(now, n, guide)
+        }
+        if (autoReleaseAt > 0L && now >= autoReleaseAt) {
+            autoReleaseAt = 0L
+            if (!(duo && act == Act.LEAD_MISSES)) {
+                autoStreak++
+                if (rnd.nextFloat() < 0.45f || isMilestone(autoStreak)) release(now, 1f, true, autoStreak)
+            }
+        }
+    }
+
+    private fun autoNote(now: Long, note: Long, guide: GuideAnchor) {
+        if (!duo) {
+            jump(now, guide)
+            autoReleaseAt = note + guide.noteMs
+            return
+        }
+        // Two men: something different on each note, mostly both making it
+        val r = rnd.nextFloat()
+        act = when {
+            r < 0.4f -> Act.TOGETHER
+            r < 0.55f -> Act.MATE_MISSES
+            r < 0.65f -> Act.LEAD_MISSES
+            r < 0.82f -> Act.SHOULDERS
+            else -> Act.LEAPFROG
+        }
+        actUntil = note + guide.cycleMs
+        val behind = -(guide.noteMs / 4).toFloat()
+        when (act) {
+            Act.TOGETHER -> {
+                jump(now, guide)
+                mate.jump(now, guide)
+                mateShift = behind
+            }
+            Act.MATE_MISSES -> { // he makes it and calls the other one up
+                jump(now, guide)
+                start(BECKON, now + flyMs)
+                mate.missOnto(now, note, guide)
+                mateShift = 0f
+            }
+            Act.LEAD_MISSES -> { // the other way round: the mate makes it and cheers
+                missOnto(now, note, guide)
+                mate.jump(now, guide)
+                mate.start(CLOSE_VICTORY, now + mate.flyMs)
+                mateShift = (guide.noteMs / 4).toFloat()
+            }
+            Act.SHOULDERS -> { // the mate lands on his shoulders, arms up
+                jump(now, guide)
+                mate.jump(now, guide)
+                mate.start(Gesture(ManShape.CHEER, guide.noteMs.coerceAtLeast(300L), cycles = 2f), now + mate.flyMs)
+                mateShift = 0f
+            }
+            Act.LEAPFROG -> { // the mate jumps high over him and lands ahead
+                jump(now, guide, arcScale = 0.6f)
+                mate.jump(now, guide, arcScale = 2f)
+                mateShift = (guide.noteMs / 4).toFloat()
+            }
+        }
+        autoReleaseAt = note + guide.noteMs
+    }
 
     /**
      * Called every frame. With no press for a while, when the wave he stands on is about to leave
@@ -146,6 +340,7 @@ class PracticeRunner(private val rnd: Random = Random) {
      * the [guide], a different way each time. Standing about for long, he does a neutral move.
      */
     fun carry(now: Long, leftEdge: Double, guide: GuideAnchor?) {
+        if (auto && duo) mate.carry(now, leftEdge, guide)
         if (busy(now) || guide == null) return
         val (at, _) = where(now)
         val span = now - leftEdge
@@ -185,6 +380,8 @@ class PracticeRunner(private val rnd: Random = Random) {
                     jumpAt = now
                     fall = false
                     slip = false
+                    flyMs = P_JUMP_MS
+                    arc = 16f
                     landAt = next + guide.noteMs / 4
                     landLow = false
                     runTo = 0L
@@ -208,15 +405,15 @@ class PracticeRunner(private val rnd: Random = Random) {
         if (jumpAt == 0L) return RunnerPose(now.toDouble(), 1f, 0f, 0f, ManShape.STAND, 0f)
         var e = now - jumpAt
         val landLevel = if (landLow) 1f else 0f
-        val flyMs = if (fall) P_FALL_MS else P_JUMP_MS
-        if (e < flyMs) {
-            val f = e.toFloat() / flyMs
+        val fly = if (fall) P_FALL_MS else flyMs
+        if (e < fly) {
+            val f = e.toFloat() / fly
             // A jump arcs high; a fall is a small hop off the edge and down
-            val arc = if (fall) 6f else 16f
+            val a = if (fall) 6f else arc
             val tilt = if (fall) -20f * f else 0f
-            return RunnerPose(fromAt + (landAt - fromAt) * f, fromLevel + (landLevel - fromLevel) * f * f, arc * 4f * f * (1f - f), tilt, ManShape.AIR, 0f)
+            return RunnerPose(fromAt + (landAt - fromAt) * f, fromLevel + (landLevel - fromLevel) * f * f, a * 4f * f * (1f - f), tilt, ManShape.AIR, 0f, flight = f)
         }
-        e -= flyMs
+        e -= fly
         var base = RunnerPose(landAt.toDouble(), landLevel, 0f, 0f, ManShape.STAND, 0f)
         if (slip) {
             if (e < P_SLIP_MS) return RunnerPose(landAt.toDouble(), 1f, 0f, -30f * sin(PI.toFloat() * e / P_SLIP_MS), ManShape.SLIP, 0f)
@@ -240,13 +437,133 @@ class PracticeRunner(private val rnd: Random = Random) {
         return RunnerPose(base.at, base.level, lift, tilt, g.shape, f * g.cycles, g.headDrop)
     }
 
-    /** Draws him on the graph: [x] turns a time into a position, [high]/[low] are the wave's top and the ground. */
+    /** Draws him (and in auto mode his mate) on the graph: [x] turns a time into a position, [high]/[low] are the wave's top and the ground. */
     fun DrawScope.draw(now: Long, x: (Double) -> Float, high: Float, low: Float) {
         val p = pose(now)
         val h = 20.dp.toPx()
         val foot = Offset(x(p.at), high + (low - high) * p.level - p.lift.dp.toPx())
-        if (foot.x < -h || foot.x > size.width + h) return
-        val (arms, legs) = manLimbs(p.shape, p.phase)
-        drawFigure(foot, h, Ink, p.tilt, arms, legs, headDrop = p.headDrop)
+        val color = if (auto) Hit else Ink
+        if (auto && duo) {
+            // The mate first, so the lead is drawn over him; on the shoulders he is drawn after
+            val shoulders = act == Act.SHOULDERS && now < actUntil && p.flight < 0f && !slip
+            if (!shoulders) with(mate) { drawMate(now, x, high, low, this@PracticeRunner.mateShift) }
+            drawOne(p, foot, h, color, now)
+            if (shoulders) {
+                val mp = mate.pose(now)
+                val top = foot + Offset(0f, -h * 0.98f)
+                val (arms, legs) = manLimbs(mp.shape, mp.phase)
+                drawFigure(top, h * 0.85f, MateViolet, p.tilt, arms, floatArrayOf(-0.2f, 0.05f, 0.2f, 0.05f)) // legs astride his neck
+                drawAutoRope(top, h * 0.85f, now + 300, MateViolet)
+            }
+        } else drawOne(p, foot, h, color, now)
+        if (auto) drawAutoRope(foot, h, now, Gold)
+    }
+
+    /** The mate, drawn [shiftMs] along the wave from where he really is (beside the lead, not on him). */
+    private fun DrawScope.drawMate(now: Long, x: (Double) -> Float, high: Float, low: Float, shiftMs: Float) {
+        val p = pose(now)
+        val h = 17.dp.toPx()
+        val foot = Offset(x(p.at + shiftMs), high + (low - high) * p.level - p.lift.dp.toPx())
+        drawOne(p, foot, h, MateViolet, now)
+        drawAutoRope(foot, h, now + 300, MateViolet)
+    }
+
+    /** One man in his pose, with the ride or trick of a fast tempo. */
+    private fun DrawScope.drawOne(p: RunnerPose, foot0: Offset, h: Float, color: Color, now: Long) {
+        if (foot0.x < -h * 2 || foot0.x > size.width + h * 2) return
+        var foot = foot0
+        var shape = p.shape
+        var tilt = p.tilt
+        val stroke = h * 0.1f
+        when (style) {
+            Style.BALL -> { // rolled up into a ball that bounces from wave to wave
+                val r = h * 0.38f
+                val squash = if (p.flight < 0f && p.flight > -0.5f) 1f else 1f
+                val c = foot + Offset(0f, -r * squash)
+                drawCircle(color, r, c)
+                val spin = ((now % 500L) / 500f) * 360f * (if (p.flight >= 0f) 2f else 0.4f)
+                rotate(spin, pivot = c) {
+                    drawLine(Color.White.copy(alpha = 0.7f), c - Offset(r * 0.7f, 0f), c + Offset(r * 0.7f, 0f), stroke * 0.8f, StrokeCap.Round)
+                    drawCircle(Color.White.copy(alpha = 0.8f), r * 0.16f, c + Offset(0f, -r * 0.45f)) // his head peeking out
+                }
+                return
+            }
+            Style.PLANE -> { // sits on a paper plane
+                val w = h * 0.9f
+                val base = foot + Offset(0f, -h * 0.05f)
+                val plane = Path().apply {
+                    moveTo(base.x + w * 0.6f, base.y - h * 0.08f)
+                    lineTo(base.x - w * 0.5f, base.y - h * 0.22f)
+                    lineTo(base.x - w * 0.25f, base.y + h * 0.02f)
+                    lineTo(base.x - w * 0.5f, base.y + h * 0.16f)
+                    close()
+                }
+                rotate(if (p.flight >= 0f) -12f + 24f * p.flight else 0f, pivot = base) {
+                    drawPath(plane, color.copy(alpha = 0.35f))
+                    drawPath(plane, color, style = Stroke(stroke * 0.7f))
+                }
+                foot = base + Offset(0f, -h * 0.12f)
+                shape = ManShape.CROUCH
+            }
+            Style.MOTO -> { // on a little motorbike: two wheels, leaning forward
+                val wr = h * 0.2f
+                val ground = foot
+                drawCircle(color, wr, ground + Offset(-h * 0.36f, -wr), style = Stroke(stroke))
+                drawCircle(color, wr, ground + Offset(h * 0.36f, -wr), style = Stroke(stroke))
+                drawLine(color, ground + Offset(-h * 0.36f, -wr), ground + Offset(0f, -wr * 2.2f), stroke, StrokeCap.Round)
+                drawLine(color, ground + Offset(0f, -wr * 2.2f), ground + Offset(h * 0.36f, -wr), stroke, StrokeCap.Round)
+                drawLine(color, ground + Offset(h * 0.3f, -wr * 3.2f), ground + Offset(h * 0.36f, -wr), stroke, StrokeCap.Round) // fork
+                foot = ground + Offset(0f, -wr * 2.2f)
+                shape = ManShape.CROUCH
+                tilt += 14f
+                if (p.flight >= 0f) tilt -= 20f * sin(PI.toFloat() * p.flight) // a wheelie in the air
+            }
+            Style.POGO -> { // bounces on a pogo stick
+                val stick = h * 0.5f
+                val squeeze = if (p.flight < 0f) 0.75f else 1f
+                val bottom = foot
+                val top = bottom + Offset(0f, -stick * squeeze)
+                drawLine(color, bottom, top, stroke, StrokeCap.Round)
+                // the spring
+                val coils = 4
+                for (i in 0 until coils) {
+                    val y0 = bottom.y - stick * squeeze * (0.15f + 0.5f * i / coils)
+                    val y1 = bottom.y - stick * squeeze * (0.15f + 0.5f * (i + 0.5f) / coils)
+                    drawLine(color, Offset(bottom.x - h * 0.1f, y0), Offset(bottom.x + h * 0.1f, y1), stroke * 0.6f)
+                }
+                drawLine(color, top + Offset(-h * 0.18f, h * 0.12f), top + Offset(h * 0.18f, h * 0.12f), stroke, StrokeCap.Round) // footrests
+                foot = top + Offset(0f, h * 0.1f)
+                shape = ManShape.STAND
+            }
+            Style.CARTWHEEL -> if (p.flight >= 0f) {
+                tilt += 360f * p.flight
+                shape = ManShape.SHRUG // arms and legs out like a star
+            }
+            Style.FLIP -> if (p.flight >= 0f) {
+                tilt -= 360f * p.flight
+                shape = ManShape.CROUCH // tucked
+            }
+            null -> {}
+        }
+        val (arms, legs) = manLimbs(shape, p.phase)
+        if ((style == Style.CARTWHEEL || style == Style.FLIP) && p.flight >= 0f) {
+            // Turn about his middle, not his feet
+            val mid = foot + Offset(0f, -h * 0.45f)
+            rotate(tilt, pivot = mid) { drawFigure(foot, h, color, 0f, arms, legs, headDrop = p.headDrop) }
+        } else {
+            drawFigure(foot, h, color, tilt, arms, legs, headDrop = p.headDrop)
+        }
+    }
+
+    /** Auto mode's sign, as in the two-player game: a rope swings around him while he plays by himself. */
+    private fun DrawScope.drawAutoRope(foot: Offset, h: Float, now: Long, color: Color) {
+        val c = foot + Offset(0f, -h * 0.5f)
+        val rx = h * 0.62f
+        val ry = h * 0.8f
+        drawArc(
+            color, (now % 600L) / 600f * 360f, 250f, useCenter = false,
+            topLeft = c - Offset(rx, ry), size = Size(2 * rx, 2 * ry),
+            style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round)
+        )
     }
 }

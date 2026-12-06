@@ -52,15 +52,15 @@ class MainActivity : ComponentActivity() {
             val locale = LocalConfiguration.current.locales[0]
             val direction = if (TextUtils.getLayoutDirectionFromLocale(locale) == View.LAYOUT_DIRECTION_RTL)
                 LayoutDirection.Rtl else LayoutDirection.Ltr
+            val playSettings = remember { PlaySettings(getSharedPreferences("rhythme_settings", MODE_PRIVATE)) }
             CompositionLocalProvider(LocalLayoutDirection provides direction) {
-            MyApplicationTheme {
+            MyApplicationTheme(mode = playSettings.themeMode, accent = playSettings.accent) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background
                     ) {
                         var currentScreen by remember { mutableStateOf<Screen>(Screen.Play(null)) }
                         var lastPlay by remember { mutableStateOf(Screen.Play(null)) } // where "back" returns to
-                        val playSettings = remember { PlaySettings(getSharedPreferences("rhythme_settings", MODE_PRIVATE)) }
                         val drawerState = rememberDrawerState(DrawerValue.Closed)
                         val scope = rememberCoroutineScope()
                         val updates = remember { UpdateController(this@MainActivity) }
@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
                                     when (screen.item) {
                                         MenuItem.PROFILE -> ProfileScreen(playSettings, progressManager, back)
                                         MenuItem.LANGUAGE -> LanguageScreen(back)
+                                        MenuItem.APPEARANCE -> AppearanceScreen(playSettings, back)
                                         MenuItem.INSTRUMENT -> InstrumentScreen(playSettings, audioManager, hapticManager, back)
                                         MenuItem.ABOUT -> AboutScreen(updates, back)
                                     }
@@ -148,6 +149,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (BackgroundPlayback.active) return // the player chose to play on in the background
         audioManager.stopTone()
         audioManager.stopTone2()
         audioManager.stop()
@@ -155,6 +157,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (BackgroundPlayback.active) BackgroundPlayback.stop(this)
         hapticManager.stop()
         audioManager.stopTone()
         audioManager.release()

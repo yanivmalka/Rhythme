@@ -1,5 +1,8 @@
 package com.example.rhythme
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -385,7 +388,11 @@ private fun DrawScope.drawArrow(from: Offset, to: Offset, gap: Float, color: Col
 
 // ------------------------------------------------------------------ Small card (in the game)
 
-/** The small diagram under the chips row: one instrument at a time (piano or guitar). */
+/**
+ * The small diagram under the chips row: one instrument at a time (piano or guitar). A handle
+ * under it drags it taller or shorter ([sizeScale], 1 = the usual height); made big enough it
+ * shows the note names too.
+ */
 @Composable
 internal fun ScaleDiagramCard(
     scale: Scale,
@@ -393,20 +400,56 @@ internal fun ScaleDiagramCard(
     octaveShift: Int,
     note: LiveNote?,
     guitar: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sizeScale: Float = 1f,
+    onResize: ((Float) -> Unit)? = null
 ) {
     val current = note?.semi
     val figure = note?.figure ?: emptyList()
-    Box(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        if (guitar) {
-            GuitarDiagram(scale, pitchIndex, current, showNames = false, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp))
-        } else {
-            PianoDiagram(scale, pitchIndex, current, showNames = false, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp))
+    val names = sizeScale >= 1.8f
+    Column(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        Box(Modifier.fillMaxWidth()) {
+            if (guitar) {
+                GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale))
+            } else {
+                PianoDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp * sizeScale))
+            }
+            // The technique heard now, so a player at a real instrument can copy it
+            note?.technique?.let { TechniqueTag(it, Modifier.align(Alignment.TopEnd)) }
         }
-        // The technique heard now, so a player at a real instrument can copy it
-        note?.technique?.let { TechniqueTag(it, Modifier.align(Alignment.TopEnd)) }
+        if (onResize != null) {
+            // The handle: drag down for a bigger diagram, up for a smaller one
+            val latest by rememberUpdatedState(sizeScale)
+            val desc = stringResource(R.string.sd_resize)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+                    .pointerInput(Unit) {
+                        val base = 80.dp.toPx()
+                        var value = latest
+                        detectVerticalDragGestures(onDragStart = { value = latest }) { change, dy ->
+                            change.consume()
+                            value = (value + dy / base).coerceIn(MIN_DIAGRAM_SCALE, MAX_DIAGRAM_SCALE)
+                            onResize(value)
+                        }
+                    }
+                    .semantics { contentDescription = desc },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier
+                        .size(width = 40.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Gold.copy(alpha = 0.5f))
+                )
+            }
+        }
     }
 }
+
+internal const val MIN_DIAGRAM_SCALE = 0.7f
+internal const val MAX_DIAGRAM_SCALE = 2.6f
 
 /** The name of the technique playing now, in a small gold tag. */
 @Composable
@@ -430,17 +473,17 @@ internal fun TechniqueTag(t: Technique, modifier: Modifier = Modifier) {
 @Composable
 internal fun DiagramButtons(
     visible: Boolean,
-    guitar: Boolean,
+    instrument: Instrument,
     onToggle: () -> Unit,
     onSwitchInstrument: () -> Unit,
     onEnlarge: () -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp)) {
-        if (visible) InstrumentSwitch(guitar, onSwitchInstrument)
-        IconButton(onClick = onEnlarge, modifier = Modifier.size(34.dp)) {
+        if (visible) InstrumentSwitch(instrument, onSwitchInstrument)
+        IconButton(onClick = withTap(onEnlarge), modifier = Modifier.size(34.dp)) {
             Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.sd_enlarge), tint = Gold, modifier = Modifier.size(18.dp))
         }
-        IconButton(onClick = onToggle, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = withTap(onToggle), modifier = Modifier.size(34.dp)) {
             Icon(
                 if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                 contentDescription = stringResource(if (visible) R.string.sd_hide else R.string.sd_show),
@@ -451,21 +494,26 @@ internal fun DiagramButtons(
     }
 }
 
-/** Small pill: the instrument shown now and a swap arrow; a tap shows the other one. */
+/**
+ * Small pill: the instrument playing now and a swap arrow; each tap moves on to the next
+ * instrument, all of them in turn. Piano and guitar also show on the diagram; the others keep the
+ * last diagram until they get one of their own.
+ */
 @Composable
-private fun InstrumentSwitch(guitar: Boolean, onSwitch: () -> Unit) {
-    val other = stringResource(if (guitar) R.string.sd_piano else R.string.sd_guitar)
-    val desc = stringResource(R.string.sd_switch_to, other)
+private fun InstrumentSwitch(instrument: Instrument, onSwitch: () -> Unit) {
+    val all = Instrument.entries
+    val next = all[(all.indexOf(instrument) + 1) % all.size]
+    val desc = stringResource(R.string.sd_switch_to, stringResource(next.nameRes))
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .border(1.dp, Gold.copy(alpha = 0.6f), RoundedCornerShape(50))
-            .clickable(onClick = onSwitch)
+            .clickable(onClick = withTap(onSwitch))
             .semantics { contentDescription = desc }
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        Text(stringResource(if (guitar) R.string.sd_guitar else R.string.sd_piano), fontSize = 12.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurface)
+        Text(stringResource(instrument.nameRes), fontSize = 12.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurface)
         Icon(Icons.Filled.SwapHoriz, contentDescription = null, tint = Gold, modifier = Modifier.padding(start = 4.dp).size(16.dp))
     }
 }
@@ -537,7 +585,7 @@ internal fun ScaleDiagramDialog(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = withTap(onDismiss)) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.sd_close))
                     }
                 }
@@ -558,13 +606,13 @@ internal fun ScaleDiagramDialog(
                     if (live) liveNote?.technique?.let { TechniqueTag(it) }
                     // One instrument at a time, the same one the small card shows
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !guitar, onClick = { onGuitarChange(false) }, label = { Text(stringResource(R.string.sd_piano)) })
-                        FilterChip(selected = guitar, onClick = { onGuitarChange(true) }, label = { Text(stringResource(R.string.sd_guitar)) })
+                        FilterChip(selected = !guitar, onClick = withTap { onGuitarChange(false) }, label = { Text(stringResource(R.string.sd_piano)) })
+                        FilterChip(selected = guitar, onClick = withTap { onGuitarChange(true) }, label = { Text(stringResource(R.string.sd_guitar)) })
                     }
                     if (guitar) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = names, onClick = { names = true }, label = { Text(stringResource(R.string.sd_names)) })
-                            FilterChip(selected = !names, onClick = { names = false }, label = { Text(stringResource(R.string.sd_fingers)) })
+                            FilterChip(selected = names, onClick = withTap { names = true }, label = { Text(stringResource(R.string.sd_names)) })
+                            FilterChip(selected = !names, onClick = withTap { names = false }, label = { Text(stringResource(R.string.sd_fingers)) })
                         }
                         GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 230.dp else 190.dp))
                         val moved = remember(scale, pitchIndex, octaveShift) { guitarPosition(scale, pitchIndex, octaveShift).octaveMoved }
@@ -580,13 +628,13 @@ internal fun ScaleDiagramDialog(
                         PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp))
                     }
                     if (!live) {
-                        Button(onClick = { playing = !playing }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                        Button(onClick = withTap { playing = !playing }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                             Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
                             Text(stringResource(if (playing) R.string.sd_stop else R.string.sd_play), modifier = Modifier.padding(start = 8.dp))
                         }
                     }
                 }
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                OutlinedButton(onClick = withTap(onDismiss), modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(stringResource(R.string.sd_close))
                 }
             }

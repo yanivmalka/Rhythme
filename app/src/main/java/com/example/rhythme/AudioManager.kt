@@ -238,6 +238,40 @@ class AudioManager {
         chimeRequests.add(out)
     }
 
+    /**
+     * Soft, round notes (for a change of scale, note, tempo or length, and the leading tone): a pure
+     * tone with a gentle swell in and a long fade, no bright overtones and no hard edge, so the
+     * change is heard without jarring or breaking the flow of the rhythm.
+     */
+    fun playSoftChime(frequencies: DoubleArray, gapMs: Int = 90, level: Double = 0.12) {
+        val ringMs = 700
+        val attack = 0.025 // seconds of swell: no click at the start
+        val total = ((frequencies.size - 1) * gapMs + ringMs) * sampleRate / 1000
+        val out = FloatArray(total)
+        frequencies.forEachIndexed { n, f ->
+            val start = n * gapMs * sampleRate / 1000
+            for (i in 0 until ringMs * sampleRate / 1000) {
+                val t = i.toDouble() / sampleRate
+                val env = minOf(1.0, t / attack) * exp(-t * 4.5)
+                val tone = sin(2 * PI * f * t) + 0.08 * sin(2 * PI * f * 2 * t) // nearly pure, a touch of warmth
+                out[start + i] += (tone * env * level).toFloat()
+            }
+        }
+        chimeRequests.add(out)
+    }
+
+    // A button's tap: a soft, low "tok" of 25 ms, well under the music
+    private val tap = FloatArray(sampleRate * 25 / 1000) { i ->
+        val t = i.toDouble() / sampleRate
+        (sin(2 * PI * 520.0 * t) * minOf(1.0, t / 0.002) * exp(-t * 160) * 0.16).toFloat()
+    }
+
+    /** The feedback of a button press (heard together with the music, never cutting it). */
+    fun playTap(volume: Float = 1f) {
+        if (volume <= 0f) return
+        chimeRequests.add(if (volume == 1f) tap else FloatArray(tap.size) { tap[it] * volume })
+    }
+
     fun release() {
         stopTone()
         stopTone2()

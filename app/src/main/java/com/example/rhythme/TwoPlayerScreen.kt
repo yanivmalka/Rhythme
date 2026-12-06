@@ -71,6 +71,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -1228,35 +1231,62 @@ private fun TwoPlayerGame(
         }
     }
 
-    Column(
+    // Two ways to sit: face to face (the far half turned to the far player) or side by side (both
+    // halves upright; on a wide screen the two halves stand next to each other)
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .safeDrawingPadding()
     ) {
-        // The far player's half faces them (the computer's half faces the player)
+        val sideBySide = settings.tpSideBySide
+        val wide = maxWidth > maxHeight
         val bot = players[1].isBot
-        PlayerHalf(
-            players[1], now, schedule, gifts[1], settings.lightEnabled,
-            onPress = { press(players[1], it) },
-            onRelease = { release(players[1], it) },
-            onFire = { fire(players[1], it, SystemClock.uptimeMillis()) },
-            interactive = !bot,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .rotate(if (bot) 0f else 180f)
+        @Composable
+        fun Half(i: Int, modifier: Modifier) = PlayerHalf(
+            players[i], now, schedule, gifts[i], settings.lightEnabled,
+            onPress = { press(players[i], it) },
+            onRelease = { release(players[i], it) },
+            onFire = { fire(players[i], it, SystemClock.uptimeMillis()) },
+            interactive = !players[i].isBot,
+            modifier = modifier
         )
-        CenterStrip(players, now, schedule, beat, ts, roundCount, tempoChangeAt, onQuit)
-        PlayerHalf(
-            players[0], now, schedule, gifts[0], settings.lightEnabled,
-            onPress = { press(players[0], it) },
-            onRelease = { release(players[0], it) },
-            onFire = { fire(players[0], it, SystemClock.uptimeMillis()) },
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        )
+        if (sideBySide && wide) {
+            Column(Modifier.fillMaxSize()) {
+                CenterStrip(players, now, schedule, beat, ts, roundCount, tempoChangeAt, onQuit)
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Half(1, Modifier.weight(1f).fillMaxHeight())
+                    Half(0, Modifier.weight(1f).fillMaxHeight())
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                // Face to face: the far player's half faces them (the computer's half faces the player)
+                Half(1, Modifier.weight(1f).fillMaxWidth().rotate(if (bot || sideBySide) 0f else 180f))
+                CenterStrip(players, now, schedule, beat, ts, roundCount, tempoChangeAt, onQuit)
+                Half(0, Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+        if (!bot) {
+            val label = stringResource(if (sideBySide) R.string.tp_face_to_face else R.string.tp_side_by_side)
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 6.dp)
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f))
+                    .clickable { settings.tpSideBySide = !sideBySide }
+                    .semantics { contentDescription = label },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (sideBySide) Icons.Filled.SwapVert else Icons.Filled.People,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
 }
 

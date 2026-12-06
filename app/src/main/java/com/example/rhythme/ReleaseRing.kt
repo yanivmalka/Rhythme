@@ -11,8 +11,8 @@ import com.example.rhythme.ui.theme.Hit
 import com.example.rhythme.ui.theme.Miss
 import kotlin.math.abs
 
-// When to let go: while the pad is held, a ring shrinks at a steady pace from the pad's edge toward
-// a target circle inside it, and touches it exactly when the note's time is up. Around the target
+// When to let go: while the pad is held, a ring outside the pad shrinks at a steady pace toward a
+// target circle (the pad's outer ring), and touches it exactly when the note's time is up. Around the target
 // is a band: letting go while the ring is inside it counts as a success. At first the band is wide,
 // so a beginner succeeds from the start; it narrows as the player gets it right, down to a thin
 // line that asks for real precision, and widens again a little when they get stuck.
@@ -55,11 +55,16 @@ class ReleaseCoach {
  * closer to the target, so the eye can follow it). [flash] 0..1 after a release, [flashHit] how
  * it went. [alpha]: the whole thing fades with the pulse on the graph.
  */
-fun DrawScope.drawReleaseRing(progress: Float?, window: Float, noteMs: Long, flash: Float, flashHit: Boolean, alpha: Float) {
+fun DrawScope.drawReleaseRing(
+    progress: Float?, window: Float, noteMs: Long, flash: Float, flashHit: Boolean, alpha: Float,
+    targetRadius: Float? = null, maxGap: Float? = null
+) {
     if (alpha <= 0f || (progress == null && flash <= 0f)) return
     val c = center
-    val target = 58.dp.toPx()
-    val gap = (noteMs * 0.12f).dp.toPx().coerceIn(26.dp.toPx(), 56.dp.toPx())
+    // By default the target is inside the pad; the play screen puts it on the pad's outer ring, so
+    // the ring closes in from outside, where the finger doesn't hide it
+    val target = targetRadius ?: 58.dp.toPx()
+    val gap = (noteMs * 0.12f).dp.toPx().coerceIn(minOf(26.dp.toPx(), maxGap ?: Float.MAX_VALUE), maxGap ?: 56.dp.toPx())
     val half = (gap * window).coerceAtLeast(1.5.dp.toPx())
     val p = progress
     val r = if (p == null) null else (target + gap * (1f - p)).coerceAtLeast(8.dp.toPx())

@@ -8,6 +8,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 
 // Dark: deep blue-charcoal with warm gold. Own scheme (no wallpaper colors) so the look is the same
@@ -77,14 +78,41 @@ val RhythmeShapes = Shapes(
     extraLarge = RoundedCornerShape(32.dp),
 )
 
+/** Light, dark, or as the phone is set. */
+enum class ThemeMode { SYSTEM, DARK, LIGHT }
+
+/** The base scheme in the chosen [accent]: its primary color and the containers made from it. */
+private fun schemeFor(dark: Boolean, accent: Accent) = if (dark) {
+    if (accent == Accent.GOLD) DarkColorScheme else DarkColorScheme.copy(
+        primary = accent.dark,
+        onPrimary = lerp(accent.dark, Color.Black, 0.82f),
+        primaryContainer = lerp(accent.dark, Color.Black, 0.65f),
+        onPrimaryContainer = lerp(accent.dark, Color.White, 0.65f),
+    )
+} else {
+    if (accent == Accent.GOLD) LightColorScheme else LightColorScheme.copy(
+        primary = accent.light,
+        onPrimary = Color.White,
+        primaryContainer = lerp(accent.light, Color.White, 0.78f),
+        onPrimaryContainer = lerp(accent.light, Color.Black, 0.6f),
+    )
+}
+
 @Composable
 fun MyApplicationTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    mode: ThemeMode = ThemeMode.SYSTEM,
+    accent: Accent = Accent.GOLD,
     content: @Composable () -> Unit,
 ) {
+    val darkTheme = when (mode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+    }
     Palette.light = !darkTheme // the hand-drawn colors follow the theme
+    Palette.accent = accent
     MaterialTheme(
-        colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
+        colorScheme = schemeFor(darkTheme, accent),
         typography = Typography,
         shapes = RhythmeShapes,
         content = content,

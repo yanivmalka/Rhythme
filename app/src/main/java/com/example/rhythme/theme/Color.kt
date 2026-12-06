@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.Color
  */
 object Palette {
     var light by mutableStateOf(false)
+    /** The color scheme the player chose (☰ › Appearance). */
+    var accent by mutableStateOf(Accent.GOLD)
 
     /** [onDark] in the dark theme, [onLight] in the light one. */
     fun pick(onDark: Color, onLight: Color): Color = if (light) onLight else onDark
@@ -47,8 +49,20 @@ val MissLight = Color(0xFFC94A56)
 // Empty ring track / guides
 val TrackDark = Color(0xFF2E3750)
 
-/** Brand gold: ring head, primary button, current note. */
-val Gold: Color get() = Palette.pick(GoldDark, GoldLight)
+/**
+ * The color schemes to choose from. Each has a bright shade for the dark theme (a dim room) and a
+ * deeper one for the light theme (daylight), both readable on their background.
+ */
+enum class Accent(@androidx.annotation.StringRes val nameRes: Int, val dark: Color, val light: Color) {
+    GOLD(com.example.rhythme.R.string.accent_gold, GoldDark, GoldLight),
+    OCEAN(com.example.rhythme.R.string.accent_ocean, Color(0xFF5FB3F5), Color(0xFF1F6FB2)),
+    ROSE(com.example.rhythme.R.string.accent_rose, Color(0xFFF58FB0), Color(0xFFB83B66)),
+    FOREST(com.example.rhythme.R.string.accent_forest, Color(0xFF7BD389), Color(0xFF2E7D45)),
+    VIOLET(com.example.rhythme.R.string.accent_violet, Color(0xFFB39DFF), Color(0xFF6A4FC8)),
+}
+
+/** The chosen scheme's main color: ring head, primary button, current note. */
+val Gold: Color get() = Palette.pick(Palette.accent.dark, Palette.accent.light)
 
 /** Exact hit. */
 val Hit: Color get() = Palette.pick(HitDark, HitLight)
