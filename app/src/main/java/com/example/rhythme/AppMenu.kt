@@ -8,11 +8,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
@@ -30,6 +33,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.rhythme.ui.theme.Accent
+import com.example.rhythme.ui.theme.ThemeMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -37,6 +42,7 @@ import kotlinx.coroutines.launch
 enum class MenuItem(@StringRes val titleRes: Int, val icon: ImageVector) {
     PROFILE(R.string.menu_profile, Icons.Filled.Person),
     LANGUAGE(R.string.menu_language, Icons.Filled.Language),
+    APPEARANCE(R.string.menu_appearance, Icons.Filled.Palette),
     INSTRUMENT(R.string.menu_instrument, Icons.Filled.MusicNote),
     ABOUT(R.string.menu_about, Icons.Filled.Info),
 }
@@ -149,6 +155,53 @@ fun LanguageScreen(onBack: () -> Unit) {
                 // Android restarts the screen in the new language
                 localeManager.applicationLocales =
                     if (tag.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(tag)
+            }
+        }
+    }
+}
+
+/** Colors: dark, light or as the phone is set, and the app's color scheme (each fits both). */
+@Composable
+fun AppearanceScreen(settings: PlaySettings, onBack: () -> Unit) {
+    MenuPage(R.string.menu_appearance, onBack) {
+        Text(
+            stringResource(R.string.appearance_mode),
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 4.dp)
+        )
+        listOf(
+            ThemeMode.SYSTEM to R.string.theme_system,
+            ThemeMode.DARK to R.string.theme_dark,
+            ThemeMode.LIGHT to R.string.theme_light,
+        ).forEach { (m, res) ->
+            ChoiceRow(stringResource(res), settings.themeMode == m) { settings.themeMode = m }
+        }
+        Text(
+            stringResource(R.string.appearance_colors),
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp, top = 18.dp, bottom = 4.dp)
+        )
+        val dark = !com.example.rhythme.ui.theme.Palette.light
+        Accent.entries.forEach { a ->
+            val selected = settings.accent == a
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent)
+                    .clickable { settings.accent = a }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                // Both shades: for a dim room and for daylight; the one in use is the bigger one
+                Box(Modifier.size(if (dark) 28.dp else 20.dp).clip(CircleShape).background(a.dark))
+                Spacer(Modifier.width(6.dp))
+                Box(Modifier.size(if (dark) 20.dp else 28.dp).clip(CircleShape).background(a.light))
+                Spacer(Modifier.width(14.dp))
+                Text(stringResource(a.nameRes), fontSize = 17.sp, modifier = Modifier.weight(1f))
+                if (selected) Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             }
         }
     }

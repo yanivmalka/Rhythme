@@ -46,7 +46,7 @@ fun nextKey(
     if (!harmonic) {
         if (changeScale) scale = Scale.entries.filter { it != Scale.NONE && it != cur.scale }.random(rnd)
         if (changeNote) index = ROOT_SEMITONES.indices.filter { it != index }.random(rnd)
-        if (changeOctave) octave = OCTAVE_RANGE.filter { it != cur.octaveShift }.random(rnd)
+        if (changeOctave) octave = AUTO_OCTAVE_RANGE.filter { it != cur.octaveShift }.random(rnd)
         return MusicKey(scale, index, octave)
     }
 
@@ -84,14 +84,14 @@ fun nextKey(
         }
     }
     if (changeOctave) {
-        if (octave + octaveDir[0] !in OCTAVE_RANGE) octaveDir[0] = -octaveDir[0]
-        octave = (octave + octaveDir[0]).coerceIn(OCTAVE_RANGE)
+        if (octave + octaveDir[0] !in AUTO_OCTAVE_RANGE) octaveDir[0] = -octaveDir[0]
+        octave = (octave + octaveDir[0]).coerceIn(AUTO_OCTAVE_RANGE)
     } else if (rootMoved) {
         // Voice leading: the octave in which the new note is nearest to the old one
         val oldAbs = oldRoot + 12 * cur.octaveShift
         val newRoot = semitoneOf(index)
         octave = (-1..1).map { cur.octaveShift + it }
-            .filter { it in OCTAVE_RANGE }
+            .filter { it in AUTO_OCTAVE_RANGE }
             .minByOrNull { kotlin.math.abs(newRoot + 12 * it - oldAbs) } ?: cur.octaveShift
     }
     return MusicKey(scale, index, octave)

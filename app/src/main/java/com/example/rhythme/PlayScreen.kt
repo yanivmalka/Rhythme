@@ -16,6 +16,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.core.content.ContextCompat
+import android.os.Build
+import android.content.pm.PackageManager
+import android.Manifest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -94,6 +108,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import com.example.rhythme.ui.theme.Accent
+import com.example.rhythme.ui.theme.ThemeMode
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -126,6 +142,22 @@ internal val PITCHES_HZ = doubleArrayOf(261.63, 293.66, 329.63, 349.23, 392.00, 
 internal const val DEFAULT_PITCH = 5 // A4
 /** How far the held note and its scale can move by octaves from the 4th (C2..C6 starting notes). */
 internal val OCTAVE_RANGE = -2..2
+/** Octaves that are easy on the ear (starting notes C3..B4): playing starts in one of them. */
+internal val COMFORT_OCTAVES = -1..0
+/** How far the octave may move by itself (auto change): never to the shrill or the rumbling ends. */
+internal val AUTO_OCTAVE_RANGE = -1..1
+/** What a button press does besides its own job: a soft tap sound and a short buzz (see PlayScreen). */
+internal val LocalTap = staticCompositionLocalOf<() -> Unit> { {} }
+
+/** [f], with the press feedback (sound and vibration) first. */
+@Composable
+internal fun withTap(f: () -> Unit): () -> Unit {
+    val tap = LocalTap.current
+    return { tap(); f() }
+}
+
+internal const val DEFAULT_FAST_LIGHT_MS = 350
+internal const val MAX_FAST_LIGHT_MS = 800
 
 private const val GOOD_WINDOW = 0.13f      // +/-13% of target = the 80% accuracy bar in ProgressManager
 private const val ONSET_TOLERANCE = 0.2f   // press within 20% of a beat counts as "on the beat"
@@ -149,7 +181,7 @@ const val AUTO_PITCH = -1
 // "Live rhythm" palette. The names are kept from the earlier blue look; the values are now gold ring,
 // teal hit and soft coral miss (see theme/Color.kt).
 private val PadBlue = Color(0xFF1A2030) // the pad's base (surface)
-internal val FillBlue = Color(0xFFF2B94B) // the pad "fills" with this from the bottom (brand gold)
+internal val FillBlue: Color get() = com.example.rhythme.ui.theme.Palette.accent.dark // the pad "fills" with this from the bottom (the scheme's color)
 private val RingBlue: Color get() = com.example.rhythme.ui.theme.Gold // the ring that fills along the cycle
 private val ReleaseGreen: Color get() = com.example.rhythme.ui.theme.Hit
 private val OverRed: Color get() = com.example.rhythme.ui.theme.Miss
@@ -298,6 +330,32 @@ class PlaySettings(private val prefs: SharedPreferences) {
     var scaleAuto: Boolean get() = scaleAutoState.value; set(v) { scaleAutoState.value = v; prefs.edit().putBoolean("scale_auto", v).apply() }
     /** How bright the pad's light gets, 10..100 percent. */
     var lightLevel: Int get() = lightLevelState.intValue; set(v) { lightLevelState.intValue = v; prefs.edit().putInt("light_level", v).apply() }
+    private val fastLightState = mutableIntStateOf(prefs.getInt("fast_light_ms", DEFAULT_FAST_LIGHT_MS).coerceIn(0, MAX_FAST_LIGHT_MS))
+    /** Notes shorter than this (ms) don't fill the pad, too quick to follow: each one flashes a color instead (0 = never). */
+    var fastLightMs: Int get() = fastLightState.intValue; set(v) { fastLightState.intValue = v.coerceIn(0, MAX_FAST_LIGHT_MS); prefs.edit().putInt("fast_light_ms", fastLightState.intValue).apply() }
+    private val themeModeState = mutableStateOf(ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme_mode", null) } ?: ThemeMode.SYSTEM)
+    /** Dark (a dim room), light (daylight) or as the phone is set. */
+    var themeMode: ThemeMode get() = themeModeState.value; set(v) { themeModeState.value = v; prefs.edit().putString("theme_mode", v.name).apply() }
+    private val accentState = mutableStateOf(Accent.entries.firstOrNull { it.name == prefs.getString("accent", null) } ?: Accent.GOLD)
+    /** The app's color scheme. */
+    var accent: Accent get() = accentState.value; set(v) { accentState.value = v; prefs.edit().putString("accent", v.name).apply() }
+    private val savedAutoState = mutableStateOf(prefs.getString("saved_auto", "") ?: "")
+    /** Which of scale / note / octave changed by themselves before the lock shut them (to reopen them the same). */
+    var savedAuto: List<Boolean>
+        get() = savedAutoState.value.split(',').let { f -> List(3) { f.getOrNull(it) == "1" } }
+        set(v) { savedAutoState.value = v.joinToString(",") { if (it) "1" else "0" }; prefs.edit().putString("saved_auto", savedAutoState.value).apply() }
+    private val diagramScaleState = mutableFloatStateOf(prefs.getFloat("diagram_scale", 1f).coerceIn(MIN_DIAGRAM_SCALE, MAX_DIAGRAM_SCALE))
+    /** How tall the scale diagram is, dragged by its handle (1 = the usual height). */
+    var diagramScale: Float get() = diagramScaleState.floatValue; set(v) { diagramScaleState.floatValue = v.coerceIn(MIN_DIAGRAM_SCALE, MAX_DIAGRAM_SCALE); prefs.edit().putFloat("diagram_scale", diagramScaleState.floatValue).apply() }
+    private val backgroundPlayState = mutableStateOf(prefs.getBoolean("background_play", false))
+    /** Leaving the app doesn't stop the practice: it plays on, with a notification to stop it. */
+    var backgroundPlay: Boolean get() = backgroundPlayState.value; set(v) { backgroundPlayState.value = v; prefs.edit().putBoolean("background_play", v).apply() }
+    private val tpSideState = mutableStateOf(prefs.getBoolean("tp_side_by_side", false))
+    /** Two players: side by side (both halves upright) instead of face to face. */
+    var tpSideBySide: Boolean get() = tpSideState.value; set(v) { tpSideState.value = v; prefs.edit().putBoolean("tp_side_by_side", v).apply() }
+    private val runnerPairState = mutableStateOf(prefs.getBoolean("practice_runner_pair", false))
+    /** A second little man joins the first when he plays by himself (auto mode). */
+    var runnerPair: Boolean get() = runnerPairState.value; set(v) { runnerPairState.value = v; prefs.edit().putBoolean("practice_runner_pair", v).apply() }
     /** Stars collected in free play, kept across sessions. */
     var freeStars: Int get() = freeStarsState.intValue; set(v) { freeStarsState.intValue = v; prefs.edit().putInt("free_stars", v).apply() }
     /** Vibration strength in percent, 10..100 (motors with amplitude control only). */
@@ -361,6 +419,7 @@ fun RhythmPlayScreen(
     onLessonChange: (Lesson) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     // Toggles and choices
     var soundEnabled by settings::soundEnabled
@@ -430,6 +489,7 @@ fun RhythmPlayScreen(
     val anchors = remember { mutableStateListOf<GuideAnchor>() }
     val presses = remember { mutableStateListOf<PressMark>() }
     var guideRunning by remember { mutableStateOf(false) } // the guide is moving: true while playing
+    var guideNoteSerial by remember { mutableIntStateOf(0) } // which guide note is sounding (so an old one's end can't cut a new one)
     val flash = remember { Animatable(0f) } // demo mode: the pad flashes where a note starts
     val touchFlash = remember { Animatable(0f) } // demo mode: the pad's rim lights up at the player's own press
 
@@ -490,6 +550,9 @@ fun RhythmPlayScreen(
 
     /** Play: the beat, the guide and the graph start together at [t], on beat 1. */
     fun startPlaying(t: Long = SystemClock.uptimeMillis()) {
+        // Playing starts in a pleasant octave, neither shrill nor rumbling; the player can still
+        // move it up or down once it plays
+        if (settings.octaveShift !in COMFORT_OCTAVES) settings.octaveShift = settings.octaveShift.coerceIn(COMFORT_OCTAVES)
         lastActivityAt = t
         stopAt = 0L
         setAnchor(GuideAnchor(t, currentTargetMs, currentRestMs))
@@ -508,6 +571,7 @@ fun RhythmPlayScreen(
      * scrolling until the wave already drawn on it has left the screen, then it rests too.
      */
     fun stopPlaying() {
+        if (BackgroundPlayback.active) BackgroundPlayback.stop(context)
         if (!isPlaying) return
         isPlaying = false
         restStartedAt = 0L
@@ -520,13 +584,25 @@ fun RhythmPlayScreen(
         stopAt = end + (GRAPH_NOW_AT * currentWindowMs).toLong()
     }
 
-    // Stop the beat (and its vibrations) when the app leaves the screen
+    // Stop the beat (and its vibrations) when the app leaves the screen (unless it plays on in the background)
+    val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    DisposableEffect(Unit) {
+        BackgroundPlayback.stopper = { stopPlaying() }
+        onDispose { BackgroundPlayback.stopper = null }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) { // everything stops, the graph too
-                isPlaying = false
-                stopAt = 0L
+            when (event) {
+                // Leaving the app while it plays, with "play in the background" on: it plays on,
+                // with a notification to stop it (started now, while the app may still start it)
+                Lifecycle.Event.ON_PAUSE -> if (isPlaying && settings.backgroundPlay) BackgroundPlayback.start(context, playBpm)
+                Lifecycle.Event.ON_RESUME -> if (BackgroundPlayback.active) BackgroundPlayback.stop(context)
+                Lifecycle.Event.ON_STOP -> if (!BackgroundPlayback.active) { // everything stops, the graph too
+                    isPlaying = false
+                    stopAt = 0L
+                }
+                else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -656,18 +732,22 @@ fun RhythmPlayScreen(
         freeStreak = 0
         freeLevel = 0
     }
-    /** Rising notes = faster / longer, falling = slower / shorter, from the scale's root. */
+    /**
+     * Rising notes = faster / longer, falling = slower / shorter, from the scale's root. Soft and in
+     * a mid register (G3..G4), three notes of the chord: heard, but never jarring.
+     */
     fun playChangeSound(dir: Int) {
         if (!settings.soundEnabled) return
         var root = settings.baseHz
-        while (root < 392.0) root *= 2.0
-        val up = doubleArrayOf(root, root * 1.25, root * 1.5, root * 2.0)
+        while (root < 196.0) root *= 2.0
+        while (root >= 392.0) root /= 2.0
+        val up = doubleArrayOf(root, root * 1.25, root * 1.5)
         val notes = when {
             dir > 0 -> up
             dir < 0 -> up.reversedArray()
-            else -> doubleArrayOf(root, root * 1.5, root)
+            else -> doubleArrayOf(root, root * 1.5)
         }
-        audioManager.playChime(notes, gapMs = 55, level = 0.2 * volumeGain(settings.toneVolume).coerceAtLeast(0.5f))
+        audioManager.playSoftChime(notes, gapMs = 90, level = 0.14 * volumeGain(settings.toneVolume).coerceAtLeast(0.5f))
     }
     /** Old wave and presses gone, score cleared, then (if [play]) a change sound and beat 1 a moment later. */
     fun restartAfterChange(dir: Int, play: Boolean) {
@@ -847,6 +927,7 @@ fun RhythmPlayScreen(
     LaunchedEffect(lastActivityAt, isPlaying, isHolding) {
         if (!isPlaying || isHolding) return@LaunchedEffect
         delay(settings.autoStopSec * 1000L)
+        if (BackgroundPlayback.active) return@LaunchedEffect // in the background it plays until stopped from the notification
         stopPlaying()
     }
 
@@ -951,12 +1032,20 @@ fun RhythmPlayScreen(
                     if (systemSoundOn()) {
                         audioManager.frequency = hz
                         audioManager.startTone(0.4f)
-                        val blipMs = if (audioManager.instrument.percussive) noteMs else minOf(90L, noteMs)
-                        scope.launch { delay(blipMs); audioManager.stopTone() }
+                        // Every instrument sounds for the whole note: a sustained one (pure tone,
+                        // violin, organ...) is held to its end, with a hair of silence before the
+                        // rest so that the next note is heard as a new one
+                        val myNote = ++guideNoteSerial
+                        val soundMs = (noteMs - minOf(40L, noteMs / 8)).coerceAtLeast(60L)
+                        scope.launch {
+                            delay(soundMs)
+                            if (guideNoteSerial == myNote) audioManager.stopTone() // a newer note isn't cut short
+                        }
                     }
                     if (lightOn()) scope.launch {
                         flash.snapTo(1f)
-                        flash.animateTo(0f, animationSpec = tween(durationMillis = 350))
+                        // A quick note: a shorter flash, so one doesn't run into the next
+                        flash.animateTo(0f, animationSpec = tween(durationMillis = minOf(350L, noteMs * 6 / 10).coerceAtLeast(60L).toInt()))
                     }
                 }
                 // Harmonic moves: in the rest before a new key, a soft leading tone that resolves
@@ -966,7 +1055,7 @@ fun RhythmPlayScreen(
                 if (lead != null && systemSoundOn()) scope.launch {
                     delay(leadAfter)
                     if (isPlaying && !adjusting && pendingLeadHz == lead) {
-                        audioManager.playChime(doubleArrayOf(lead), level = 0.16 * fader.level(Aid.SOUND))
+                        audioManager.playSoftChime(doubleArrayOf(lead), level = 0.12 * fader.level(Aid.SOUND))
                     }
                 }
             }
@@ -1026,903 +1115,1141 @@ fun RhythmPlayScreen(
         }
     }
 
+    // Every button answers its press with a soft tap and a short buzz (as the sound and vibration
+    // toggles allow), so a press is felt and heard, not only seen
+    val tapFeedback: () -> Unit = remember {
+        {
+            if (settings.soundEnabled) audioManager.playTap()
+            if (settings.vibrationEnabled) hapticManager.vibrate(12, 90)
+        }
+    }
+    CompositionLocalProvider(LocalTap provides tapFeedback) {
     Box(Modifier.fillMaxSize()) {
-        Column(
+        // The layout follows the room it has: upright on a phone; on a short screen (split screen,
+        // a small window) the controls scroll and the pad shrinks so the graph always shows; lying
+        // sideways (landscape) the controls stand on one side and the pad and graph on the other.
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .safeDrawingPadding() // keep clear of status and navigation bars
-                .padding(16.dp),
-            verticalArrangement = Arrangement.Top,
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(16.dp)
         ) {
-            // Top bar: menu, the cue toggles, mode, lessons. A long press on a cue toggle opens its
-            // level (and its other setting, if it has one), and whether it fades as you lock in.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 14.dp), // room for the mode button's arrow under the row
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onOpenMenu, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Filled.Menu, contentDescription = stringResource(R.string.cd_menu), modifier = Modifier.size(24.dp))
-                }
-
-                CueToggle(
-                    label = stringResource(R.string.cd_sound_toggle) + ": " + stringResource(settings.soundMode.labelRes),
-                    onToggle = { settings.soundMode = SoundMode.entries[(settings.soundMode.ordinal + 1) % SoundMode.entries.size] },
-                    menu = {
-                        SoundMode.entries.forEach { m ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { settings.soundMode = m }
-                                    .padding(vertical = 2.dp)
-                            ) {
-                                RadioButton(selected = settings.soundMode == m, onClick = { settings.soundMode = m })
-                                Text(stringResource(m.labelRes), fontSize = 14.sp)
-                            }
-                        }
-                        LevelSlider(stringResource(R.string.volume_tone, settings.toneVolume), settings.toneVolume) { settings.toneVolume = it }
-                        LevelSlider(stringResource(R.string.volume_rest, settings.restVolume), settings.restVolume) { settings.restVolume = it }
-                        LevelSlider(stringResource(R.string.volume_touch, settings.touchVolume), settings.touchVolume) { settings.touchVolume = it }
-                        FadeSwitches(settings, Aid.SOUND)
-                    }
-                ) {
-                    // The note the finger plays: a finger touching, with a note beside it
-                    SoundModeIcon(mode = settings.soundMode, level = soundLevel)
-                }
-
-                CueToggle(
-                    label = stringResource(R.string.cd_vibration_toggle),
-                    onToggle = { vibrationEnabled = !vibrationEnabled },
-                    menu = {
-                        if (hapticManager.hasAmplitudeControl) {
-                            LevelSlider(stringResource(R.string.vibration_strength_title, settings.vibrationStrength), settings.vibrationStrength, min = 10) {
-                                val v = ((it + 5) / 10) * 10
-                                if (v != settings.vibrationStrength) {
-                                    settings.vibrationStrength = v
-                                    hapticManager.strength = v / 100f
-                                    hapticManager.vibrate(60) // feel it
-                                }
-                            }
-                        } else {
-                            Text(stringResource(R.string.vibration_strength_fixed), fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp))
-                        }
-                        FadeSwitches(settings, Aid.VIBRATION)
-                    }
-                ) {
-                    Text("⚡", fontSize = 20.sp, modifier = Modifier.alpha(if (vibrationEnabled) 0.35f + 0.65f * vibLevel else 0.3f))
-                }
-
-                CueToggle(
-                    label = stringResource(R.string.cd_light_toggle),
-                    onToggle = { lightEnabled = !lightEnabled },
-                    menu = {
-                        LevelSlider(stringResource(R.string.light_level, settings.lightLevel), settings.lightLevel, min = 10) { settings.lightLevel = it }
-                        FadeSwitches(settings, Aid.LIGHT)
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lightbulb,
-                        contentDescription = null,
-                        tint = if (lightEnabled) Color.Yellow.copy(alpha = 0.35f + 0.65f * fader.level(Aid.LIGHT)) else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                CueToggle(
-                    label = stringResource(R.string.cd_beat_sound),
-                    onToggle = { settings.beatSound = !settings.beatSound },
-                    menu = {
-                        LevelSlider(stringResource(R.string.volume_click, settings.clickVolume), settings.clickVolume) { settings.clickVolume = it }
-                        FadeSwitches(settings, Aid.METRONOME)
-                    }
-                ) {
-                    Icon(
-                        imageVector = MetronomeIcon,
-                        contentDescription = null,
-                        tint = if (settings.beatSound) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f + 0.65f * beatLevel()) else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                ModeButton(demoMode = demoMode, onSelect = { demoMode = it })
-
-                IconButton(onClick = onOpenLessons, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = Icons.Filled.School,
-                        contentDescription = stringResource(R.string.cd_lessons),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+            val landscape = maxWidth > maxHeight && maxHeight < 600.dp
+            val compact = !landscape && maxHeight < 640.dp
+            // How big the pad may be: what is left after the graph (and, upright, the controls)
+            val padScale = when {
+                landscape -> ((maxHeight - 112.dp - 24.dp) / 300.dp).coerceIn(0.45f, 1f)
+                compact -> ((maxHeight - 112.dp - 150.dp) / 300.dp).coerceIn(0.4f, 1f)
+                else -> 1f
             }
-
-            // Tempo: value + mark name, meter, and how far the aids have faded
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // The tempo's dot: a tap opens a vertical slider for any tempo (the text opens it too)
-                Box {
-                    TempoDot(bpm = pendingBpm, open = tempoOpen, onClick = { tempoOpen = !tempoOpen })
-                    if (tempoOpen) {
-                        TempoSliderPopup(
-                            bpm = pendingBpm,
-                            onDragStart = { beginAdjust() },
-                            onChange = {
-                                if (it != playBpm || it != pendingBpm) {
-                                    pendingBpm = it
-                                    playBpm = it
-                                    adjustMoved()
-                                }
-                            },
-                            onDragEnd = { adjustDone() },
-                            onMark = { if (vibrationEnabled) hapticManager.tick(2) },
-                            onDismiss = { tempoOpen = false }
-                        )
-                    }
-                }
-                Text(
-                    stringResource(R.string.bpm_label, pendingBpm) + "  ·  " + Tempo.nameFor(pendingBpm),
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { tempoOpen = true }
-                        .padding(start = 8.dp, top = 6.dp, bottom = 6.dp)
-                )
-                if (currentLesson == null) {
-                    Text("★ ${settings.freeStars}", fontSize = 14.sp, color = StarGold, maxLines = 1, modifier = Modifier.padding(end = 4.dp))
-                }
-                TimeSignaturePicker(timeSignature, onSelect = { settings.timeSignature = it })
-                val fading = settings.fadingAids
-                if (isPlaying && fading.isNotEmpty()) {
-                    // How deep into the fog, and dots for the good holds toward the next stage
-                    val depth = fader.fogDepth(fading)
-                    val dots = if (fader.recovering || depth >= 1f) "" else
-                        "  " + "●".repeat(fader.runSoFar) + "○".repeat(settings.fadePace.holdsPerStage - fader.runSoFar)
-                    Text(
-                        when {
-                            fader.recovering -> stringResource(R.string.aids_back)
-                            depth >= 1f -> stringResource(R.string.aids_off)
-                            else -> stringResource(R.string.aids_level, ((1f - depth) * 100).roundToInt())
-                        } + dots,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        color = if (fader.recovering) com.example.rhythme.ui.theme.Near else ReleaseGreen
-                    )
-                }
-            }
-
-            // Scale, starting note and octave chips (a tap moves to the next one, a long press opens the
-            // choice), then the diagram's own buttons on the same row: piano/guitar, enlarge, hide
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ScalePicker(
-                    settings.scale, settings.scaleAuto, settings.harmonicMoves,
-                    onSelect = { settings.scale = it; restartFromTop() },
-                    onAuto = { settings.scaleAuto = it },
-                    onHarmonic = { settings.harmonicMoves = it }
-                )
-                StartNotePicker(
-                    pitchIndex, settings.noteAuto, settings.harmonicMoves,
-                    onSelect = { pitchIndex = it; restartFromTop() },
-                    onAuto = { settings.noteAuto = it },
-                    onHarmonic = { settings.harmonicMoves = it }
-                )
-                OctaveStepper(
-                    octave = settings.octaveNumber,
-                    canDown = settings.octaveShift > OCTAVE_RANGE.first,
-                    canUp = settings.octaveShift < OCTAVE_RANGE.last,
-                    onDown = { settings.octaveShift -= 1; restartFromTop() },
-                    onUp = { settings.octaveShift += 1; restartFromTop() },
-                    auto = settings.octaveAuto,
-                    onAuto = { settings.octaveAuto = it },
-                    harmonic = settings.harmonicMoves,
-                    onHarmonic = { settings.harmonicMoves = it }
-                )
-                if (settings.scale != Scale.NONE) {
-                    DiagramButtons(
-                        visible = settings.scaleDiagram,
-                        guitar = settings.diagramGuitar,
-                        onToggle = { settings.scaleDiagram = !settings.scaleDiagram },
-                        onSwitchInstrument = { showGuitar(!settings.diagramGuitar) },
-                        onEnlarge = { showScaleDialog = true }
-                    )
-                }
-            }
-
-            if (settings.scale != Scale.NONE && settings.scaleDiagram) {
-                ScaleDiagramCard(settings.scale, pitchIndex, settings.octaveShift, liveNote, guitar = settings.diagramGuitar)
-            }
-            if (showScaleDialog) {
-                ScaleDiagramDialog(
-                    settings.scale, pitchIndex, if (soundEnabled) audioManager else null,
-                    guitar = settings.diagramGuitar,
-                    onGuitarChange = { showGuitar(it) },
-                    baseHz = settings.baseHz,
-                    octave = settings.octaveNumber,
-                    octaveShift = settings.octaveShift,
-                    live = isPlaying, // playing: show what plays, bigger
-                    liveNote = liveNote
-                ) { showScaleDialog = false }
-            }
-
-            // Transport: << - [play/stop] + >> (a long press on play/stop: when it stops by itself)
-            TransportRow(
-                isPlaying = isPlaying,
-                bpm = pendingBpm,
-                onPlayStop = { if (isPlaying) stopPlaying() else startPlaying() },
-                onPrevMark = { pendingBpm = Tempo.previousMark(pendingBpm) },
-                onMinus = { pendingBpm = Tempo.clamp(pendingBpm - Tempo.STEP) },
-                onPlus = { pendingBpm = Tempo.clamp(pendingBpm + Tempo.STEP) },
-                onNextMark = { pendingBpm = Tempo.nextMark(pendingBpm) },
-                autoStopSec = settings.autoStopSec,
-                onAutoStop = { settings.autoStopSec = it; lastActivityAt = SystemClock.uptimeMillis() }
-            )
-
-            // Target: lesson banner or the note values, and after a line the rest between notes: a
-            // tap on it opens the rests underneath; picking one closes them again
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (currentLesson != null) 92.dp else 60.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
-                    if (currentLesson != null) {
-                        LessonPager(
-                            current = currentLesson,
-                            currentProgress = lessonProgress,
-                            progressManager = progressManager,
-                            bpm = playBpm,
-                            onChange = onLessonChange
-                        )
-                    } else {
-                        NoteValuePicker(selected = freeNote, timeSignature = timeSignature, onSelect = { freeNote = it; lastResult = null; history.clear() })
-                    }
-                }
-                Box(
-                    Modifier
-                        .padding(horizontal = 6.dp)
-                        .width(1.5.dp)
-                        .height(34.dp)
-                        .background(Ink.copy(alpha = 0.4f))
-                )
-                RestChip(selected = restChoice, open = restOpen, onClick = { restOpen = !restOpen })
-            }
-            if (restOpen) {
-                RestPicker(
-                    selected = restChoice,
-                    timeSignature = timeSignature,
-                    onSelect = { restChoice = it; restOpen = false },
+            val controls: @Composable ColumnScope.() -> Unit = {
+                // Top bar: menu, the cue toggles, mode, lessons. A long press on a cue toggle opens its
+                // level (and its other setting, if it has one), and whether it fades as you lock in.
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .padding(horizontal = 8.dp)
-                )
-            }
+                        .padding(bottom = 14.dp), // room for the mode button's arrow under the row
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = withTap(onOpenMenu), modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Filled.Menu, contentDescription = stringResource(R.string.cd_menu), modifier = Modifier.size(24.dp))
+                    }
 
-            Spacer(modifier = Modifier.weight(1f))
+                    CueToggle(
+                        label = stringResource(R.string.cd_sound_toggle) + ": " + stringResource(settings.soundMode.labelRes),
+                        onToggle = { settings.soundMode = SoundMode.entries[(settings.soundMode.ordinal + 1) % SoundMode.entries.size] },
+                        menu = {
+                            SoundMode.entries.forEach { m ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(onClick = withTap { settings.soundMode = m })
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    RadioButton(selected = settings.soundMode == m, onClick = withTap { settings.soundMode = m })
+                                    Text(stringResource(m.labelRes), fontSize = 14.sp)
+                                }
+                            }
+                            LevelSlider(stringResource(R.string.volume_tone, settings.toneVolume), settings.toneVolume) { settings.toneVolume = it }
+                            LevelSlider(stringResource(R.string.volume_rest, settings.restVolume), settings.restVolume) { settings.restVolume = it }
+                            LevelSlider(stringResource(R.string.volume_touch, settings.touchVolume), settings.touchVolume) { settings.touchVolume = it }
+                            FadeSwitches(settings, Aid.SOUND)
+                        }
+                    ) {
+                        // The note the finger plays: a finger touching, with a note beside it
+                        SoundModeIcon(mode = settings.soundMode, level = soundLevel)
+                    }
 
-            // Hold pad: beat ripple, progress ring, circle
-            val lightStage = fader.stage(Aid.LIGHT)
-            val lightLevel = settings.lightLevel / 100f * fader.level(Aid.LIGHT)
-            // The flashes at a note's start stay bright longer than the glow: they go last
-            val flashLevel = settings.lightLevel / 100f * (if (lightStage >= 3) 0.4f else 1f)
-            Box(
-                modifier = Modifier
-                    .size(300.dp)
-                    .pointerInput(Unit) {
-                        // Times come from the touch events themselves (ms-exact), not from when this code
-                        // runs, which can lag a frame: that matters for short notes like sixteenths.
-                        awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val pressedAt = down.uptimeMillis
-                                isHolding = true
-                                startTime = pressedAt
-                                lastInteractionAt = pressedAt
-                                panelShown = true
-                                // Pressing while stopped starts playing, with this press as beat 1. While
-                                // playing, the guide keeps its own time and the press shows against it.
-                                val pressStartedGuide = !isPlaying
-                                if (pressStartedGuide) startPlaying(pressedAt) else lastActivityAt = pressedAt
-                                presses.add(PressMark(pressedAt, null, null))
-                                runner.press(pressedAt, guideAt(pressedAt))
-                                while (presses.size > 40) presses.removeAt(0)
-                                pressSolo = !isPlaying || beatLevel() == 0f || !settings.beatSound // no audible beat
-                                pressBarPulse = if (!pressStartedGuide && isPlaying && lastBeatAt > 0 && beatInBar >= 0) {
-                                    val pulse = timeSignature.pulseMs(playBpm)
-                                    val ahead = ((pressedAt - lastBeatAt) / pulse).roundToInt() // nearest pulse
-                                    (beatInBar + ahead) % timeSignature.pulsesPerBar
-                                } else 0 // without the beat, a hold starts a bar
-                                pressOnsetError = if (pressStartedGuide) 0f else if (isPlaying && lastBeatAt > 0) {
-                                    val interval = timeSignature.pulseMs(playBpm).toFloat()
-                                    val phase = ((pressedAt - lastBeatAt) % interval) / interval
-                                    min(phase, 1f - phase)
-                                } else 1f
-                                if (demoMode) {
-                                    // The player's own press, told apart from the guide's cue by every
-                                    // sense: a bell (not the tone), two light taps (not one firm one),
-                                    // a gold rim (not the white flash)
-                                    if (mySoundOn()) {
-                                        audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND))
-                                        // ...and the held note too, a fifth above the guide's, swelling each cycle
-                                        audioManager.instrument2 = settings.instrument
-                                        audioManager.frequency2 = audioManager.frequency * 1.5
-                                        audioManager.startTone2(0.05f)
-                                    }
-                                    // Two light taps, then a steady buzz for the whole press (once the
-                                    // vibration has faded to "taps only", just the taps)
-                                    if (vibOn()) {
-                                        if (fader.stage(Aid.VIBRATION) < 2) hapticManager.touchAndHold() else hapticManager.touch()
-                                    }
-                                    if (lightOn()) scope.launch {
-                                        touchFlash.snapTo(1f)
-                                        touchFlash.animateTo(0f, animationSpec = tween(durationMillis = 400))
-                                    }
-                                } else {
-                                    val hz = nextNoteHz() // the scale and its diagram walk on even when the sound has faded
-                                    if (mySoundOn()) {
-                                        audioManager.frequency = hz
-                                        audioManager.startTone(0.05f) // swells from here
+                    CueToggle(
+                        label = stringResource(R.string.cd_vibration_toggle),
+                        onToggle = { vibrationEnabled = !vibrationEnabled },
+                        menu = {
+                            if (hapticManager.hasAmplitudeControl) {
+                                LevelSlider(stringResource(R.string.vibration_strength_title, settings.vibrationStrength), settings.vibrationStrength, min = 10) {
+                                    val v = ((it + 5) / 10) * 10
+                                    if (v != settings.vibrationStrength) {
+                                        settings.vibrationStrength = v
+                                        hapticManager.strength = v / 100f
+                                        hapticManager.vibrate(60) // feel it
                                     }
                                 }
-                                startHoldHaptics(pressedAt)
+                            } else {
+                                Text(stringResource(R.string.vibration_strength_fixed), fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp))
+                            }
+                            FadeSwitches(settings, Aid.VIBRATION)
+                        }
+                    ) {
+                        Text("⚡", fontSize = 20.sp, modifier = Modifier.alpha(if (vibrationEnabled) 0.35f + 0.65f * vibLevel else 0.3f))
+                    }
 
-                                // Follow the finger until it lifts; leaving the pad doesn't cancel. The first
-                                // direction of the slide picks what it changes: up/down = tempo (up = faster),
-                                // sideways = the hold note in free play (toward the longer notes in the picker).
-                                var releasedAt: Long? = null
-                                var last = down.position
-                                var moved = 0f
-                                var sliding = false
-                                var vertical = true // axis of this slide, fixed once it starts
-                                var stepAcc = 0f
-                                var nudge = 0f // travel since the last "it moved" (a trembling finger doesn't count)
-                                val nudgePx = 6.dp.toPx()
-                                val slideStartPx = 36.dp.toPx() // this far before the pad turns into a joystick
-                                val stepPx = 40.dp.toPx() // one tempo mark per 40 dp, like the << >> buttons
-                                val noteStepPx = 50.dp.toPx() // one note value per 50 dp
-                                // Next/previous note value that fits the bar (free play only; a lesson fixes the note)
-                                fun stepNote(dir: Int) {
-                                    if (lesson != null) return
-                                    val options = NoteLength.entries.filter { settings.timeSignature.fits(it) }
-                                    val next = options.getOrNull(options.indexOf(freeNote) + dir) ?: return
-                                    freeNote = next
-                                    lastResult = null
-                                    history.clear()
-                                    adjustMoved()
-                                }
-                                // Jump to the next/previous tempo mark and apply it at once (beat + vibration follow live)
-                                fun jumpMark(dir: Int) {
-                                    val next = if (dir > 0) Tempo.nextMark(pendingBpm) else Tempo.previousMark(pendingBpm)
-                                    if (next != pendingBpm) {
-                                        pendingBpm = next
-                                        playBpm = next
+                    CueToggle(
+                        label = stringResource(R.string.cd_light_toggle),
+                        onToggle = { lightEnabled = !lightEnabled },
+                        menu = {
+                            LevelSlider(stringResource(R.string.light_level, settings.lightLevel), settings.lightLevel, min = 10) { settings.lightLevel = it }
+                            // Drag: from which note length the pad flashes a color per note instead of filling
+                            Text(
+                                if (settings.fastLightMs == 0) stringResource(R.string.fast_light_never)
+                                else stringResource(R.string.fast_light_title, settings.fastLightMs),
+                                fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp)
+                            )
+                            Slider(
+                                value = settings.fastLightMs.toFloat(),
+                                onValueChange = { settings.fastLightMs = ((it / 50f).roundToInt() * 50) },
+                                valueRange = 0f..MAX_FAST_LIGHT_MS.toFloat(),
+                                steps = MAX_FAST_LIGHT_MS / 50 - 1
+                            )
+                            FadeSwitches(settings, Aid.LIGHT)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lightbulb,
+                            contentDescription = null,
+                            tint = if (lightEnabled) Color.Yellow.copy(alpha = 0.35f + 0.65f * fader.level(Aid.LIGHT)) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    CueToggle(
+                        label = stringResource(R.string.cd_beat_sound),
+                        onToggle = { settings.beatSound = !settings.beatSound },
+                        menu = {
+                            LevelSlider(stringResource(R.string.volume_click, settings.clickVolume), settings.clickVolume) { settings.clickVolume = it }
+                            FadeSwitches(settings, Aid.METRONOME)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = MetronomeIcon,
+                            contentDescription = null,
+                            tint = if (settings.beatSound) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f + 0.65f * beatLevel()) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    ModeButton(demoMode = demoMode, onSelect = { demoMode = it })
+
+                    IconButton(onClick = withTap(onOpenLessons), modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Filled.School,
+                            contentDescription = stringResource(R.string.cd_lessons),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                // Tempo: value + mark name, meter, and how far the aids have faded
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // The tempo's dot: a tap opens a vertical slider for any tempo (the text opens it too)
+                    Box {
+                        TempoDot(bpm = pendingBpm, open = tempoOpen, onClick = withTap { tempoOpen = !tempoOpen })
+                        if (tempoOpen) {
+                            TempoSliderPopup(
+                                bpm = pendingBpm,
+                                onDragStart = { beginAdjust() },
+                                onChange = {
+                                    if (it != playBpm || it != pendingBpm) {
+                                        pendingBpm = it
+                                        playBpm = it
                                         adjustMoved()
                                     }
-                                }
-                                // Near the pad's border it keeps jumping on its own (faster the longer it stays)
-                                val edgeRadius = 100.dp.toPx()
-                                var edgeDir = 0
-                                var edgeRepeats = 0
-                                try {
-                                    while (true) {
-                                        val event = if (sliding && edgeDir != 0) {
-                                            withTimeoutOrNull((500L - edgeRepeats * 60).coerceAtLeast(250)) { awaitPointerEvent() }
-                                        } else awaitPointerEvent()
-                                        if (event == null) { // finger resting at the border: auto-repeat
-                                            jumpMark(edgeDir)
-                                            edgeRepeats++
-                                            continue
-                                        }
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            releasedAt = change.uptimeMillis
-                                            change.consume()
-                                            break
-                                        }
-                                        val d = change.position - last
-                                        last = change.position
-                                        moved += d.getDistance()
-                                        // A slide only when the finger clearly travels one way: a press that
-                                        // wobbles a little stays a note and changes nothing
-                                        val total = change.position - down.position
-                                        val ax = kotlin.math.abs(total.x)
-                                        val ay = kotlin.math.abs(total.y)
-                                        if (!sliding && maxOf(ax, ay) > slideStartPx && maxOf(ax, ay) > 1.6f * minOf(ax, ay)) {
-                                            sliding = true
-                                            vertical = ay >= ax
-                                            // Now a joystick, not a note: everything stops, the wave and the
-                                            // score are cleared, and the graph shows the new rhythm until the finger lifts
-                                            beginAdjust()
-                                        }
-                                        if (sliding) {
-                                            nudge += d.getDistance()
-                                            if (nudge >= nudgePx) { nudge = 0f; adjustMoved() }
-                                        }
-                                        if (sliding && vertical) {
-                                            stepAcc -= d.y // up = faster
-                                            val steps = (stepAcc / stepPx).toInt()
-                                            if (steps != 0) {
-                                                stepAcc -= steps * stepPx
-                                                repeat(kotlin.math.abs(steps)) { jumpMark(if (steps > 0) 1 else -1) }
-                                            }
-                                            // Finger resting near the top/bottom border keeps jumping tempo marks
-                                            val fromCenter = last - Offset(size.width / 2f, size.height / 2f)
-                                            val dist = fromCenter.getDistance()
-                                            val lean = if (dist > 0f) -fromCenter.y / dist else 0f
-                                            val newDir = if (dist >= edgeRadius && kotlin.math.abs(lean) > 0.5f) (if (lean > 0) 1 else -1) else 0
-                                            if (newDir != edgeDir) edgeRepeats = 0
-                                            edgeDir = newDir
-                                        } else if (sliding) {
-                                            stepAcc += d.x * sliderSign // toward the longer notes, as laid out in the picker
-                                            val steps = (stepAcc / noteStepPx).toInt()
-                                            if (steps != 0) {
-                                                stepAcc -= steps * noteStepPx
-                                                repeat(kotlin.math.abs(steps)) { stepNote(if (steps > 0) 1 else -1) }
-                                            }
-                                        }
-                                        change.consume()
-                                    }
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    isHolding = false // screen went away mid-hold: silence everything
-                                    adjusting = false
-                                    adjustResumed = false
-                                    if (presses.isNotEmpty()) presses.removeAt(presses.lastIndex)
-                                    audioManager.stopTone()
-                                    audioManager.stopTone2()
-                                    hapticManager.stop()
-                                    throw e
-                                }
-                                val releaseTime = releasedAt ?: SystemClock.uptimeMillis()
-                                val heldMs = releaseTime - startTime
-                                isHolding = false
-                                audioManager.stopTone()
-                                audioManager.stopTone2()
-                                hapticManager.endHold()
-                                lastInteractionAt = SystemClock.uptimeMillis()
-                                lastActivityAt = lastInteractionAt
-                                if (sliding) {
-                                    // The joystick is let go: a change sound, then the new tempo or note
-                                    // from beat 1 (or it goes on, if it already plays from a rest). A slide
-                                    // is never counted as a hold.
-                                    adjustDone()
-                                    return@awaitEachGesture
-                                }
-                                if (heldMs < MIN_HOLD_MS) {
-                                    if (presses.isNotEmpty()) presses.removeAt(presses.lastIndex)
-                                    return@awaitEachGesture
-                                }
-                                // The ring now counts the rest down. While playing it ends where the guide's
-                                // next note starts, so it is empty exactly when the next press is due.
-                                if (isPlaying) {
-                                    restStartedAt = releaseTime
-                                    restEndsAt = guideAt(releaseTime)
-                                        ?.nextNoteStart(releaseTime + currentRestMs / 4)
-                                        ?: (releaseTime + currentRestMs)
-                                }
-                                // Demo mode: a softer, lower version of the press sound marks the release
-                                if (demoMode && mySoundOn()) audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND), release = true)
+                                },
+                                onDragEnd = { adjustDone() },
+                                onMark = { if (vibrationEnabled) hapticManager.tick(2) },
+                                onDismiss = { tempoOpen = false }
+                            )
+                        }
+                    }
+                    Text(
+                        stringResource(R.string.bpm_label, pendingBpm) + "  ·  " + Tempo.nameFor(pendingBpm),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = withTap { tempoOpen = true })
+                            .padding(start = 8.dp, top = 6.dp, bottom = 6.dp)
+                    )
+                    if (currentLesson == null) {
+                        Text("★ ${settings.freeStars}", fontSize = 14.sp, color = StarGold, maxLines = 1, modifier = Modifier.padding(end = 4.dp))
+                    }
+                    TimeSignaturePicker(timeSignature, onSelect = { settings.timeSignature = it })
+                    val fading = settings.fadingAids
+                    if (isPlaying && fading.isNotEmpty()) {
+                        // How deep into the fog, and dots for the good holds toward the next stage
+                        val depth = fader.fogDepth(fading)
+                        val dots = if (fader.recovering || depth >= 1f) "" else
+                            "  " + "●".repeat(fader.runSoFar) + "○".repeat(settings.fadePace.holdsPerStage - fader.runSoFar)
+                        Text(
+                            when {
+                                fader.recovering -> stringResource(R.string.aids_back)
+                                depth >= 1f -> stringResource(R.string.aids_off)
+                                else -> stringResource(R.string.aids_level, ((1f - depth) * 100).roundToInt())
+                            } + dots,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            color = if (fader.recovering) com.example.rhythme.ui.theme.Near else ReleaseGreen
+                        )
+                    }
+                }
 
-                                // The player gets it: let the hint go after a couple of holds
-                                holdsSinceHint++
-                                if (holdsSinceHint >= HOLDS_TO_HIDE_HINT) hintVisible = false
+                // Scale, starting note and octave chips (a tap moves to the next one, a long press opens the
+                // choice), then the diagram's own buttons on the same row: piano/guitar, enlarge, hide
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ScalePicker(
+                        settings.scale, settings.scaleAuto, settings.harmonicMoves,
+                        onSelect = { settings.scale = it; restartFromTop() },
+                        onAuto = { settings.scaleAuto = it },
+                        onHarmonic = { settings.harmonicMoves = it }
+                    )
+                    // The lock: shut, the scale, note and octave stay as they are; open, they change by
+                    // themselves every few rounds (the ones that were on before the lock, or the scale)
+                    val autoOn = settings.scaleAuto || settings.noteAuto || settings.octaveAuto
+                    val lockDesc = stringResource(if (autoOn) R.string.cd_lock_auto else R.string.cd_unlock_auto)
+                    Box(
+                        Modifier
+                            .padding(start = 4.dp)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(if (autoOn) StarGold.copy(alpha = 0.2f) else Color.Transparent)
+                            .clickable(onClick = withTap {
+                                if (autoOn) {
+                                    settings.savedAuto = listOf(settings.scaleAuto, settings.noteAuto, settings.octaveAuto)
+                                    settings.scaleAuto = false
+                                    settings.noteAuto = false
+                                    settings.octaveAuto = false
+                                } else {
+                                    val saved = settings.savedAuto
+                                    if (saved.any { it }) {
+                                        settings.scaleAuto = saved[0]
+                                        settings.noteAuto = saved[1]
+                                        settings.octaveAuto = saved[2]
+                                    } else settings.scaleAuto = true
+                                }
+                            })
+                            .semantics { contentDescription = lockDesc },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (autoOn) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = if (autoOn) StarGold else Ink.copy(alpha = 0.55f),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    StartNotePicker(
+                        pitchIndex, settings.noteAuto, settings.harmonicMoves,
+                        onSelect = { pitchIndex = it; restartFromTop() },
+                        onAuto = { settings.noteAuto = it },
+                        onHarmonic = { settings.harmonicMoves = it }
+                    )
+                    OctaveStepper(
+                        octave = settings.octaveNumber,
+                        canDown = settings.octaveShift > OCTAVE_RANGE.first,
+                        canUp = settings.octaveShift < OCTAVE_RANGE.last,
+                        onDown = { settings.octaveShift -= 1; restartFromTop() },
+                        onUp = { settings.octaveShift += 1; restartFromTop() },
+                        auto = settings.octaveAuto,
+                        onAuto = { settings.octaveAuto = it },
+                        harmonic = settings.harmonicMoves,
+                        onHarmonic = { settings.harmonicMoves = it }
+                    )
+                    if (settings.scale != Scale.NONE) {
+                        DiagramButtons(
+                            visible = settings.scaleDiagram,
+                            instrument = settings.instrument,
+                            onToggle = { settings.scaleDiagram = !settings.scaleDiagram },
+                            onSwitchInstrument = {
+                                val all = Instrument.entries
+                                settings.instrument = all[(all.indexOf(settings.instrument) + 1) % all.size]
+                            },
+                            onEnlarge = { showScaleDialog = true }
+                        )
+                    }
+                }
 
-                                val accuracy = progressManager.calculateAccuracy(currentTargetMs, heldMs)
-                                // Also how far the press was from where the guide's note started
-                                // (nothing to compare with when this press itself started the guide)
-                                val onsetMs = if (pressStartedGuide) null else {
-                                    guideAt(startTime)?.let { startTime - it.nearestNoteStart(startTime) }
-                                }
-                                val result = HoldResult(heldMs, currentTargetMs, accuracy, onsetMs)
-                                if (presses.isNotEmpty()) {
-                                    presses[presses.lastIndex] = PressMark(startTime, releaseTime, result.ratio)
-                                }
-                                lastResult = result
-                                val inBand = releaseCoach.onRelease(result.ratio)
-                                releaseHit = inBand
-                                scope.launch {
-                                    releaseFlash.snapTo(1f)
-                                    releaseFlash.animateTo(0f, animationSpec = tween(durationMillis = 450))
-                                }
-                                goodRun = if (inBand) goodRun + 1 else 0
-                                runner.release(releaseTime, result.ratio, inBand, goodRun)
-                                sessionHolds++
-                                sessionAccuracy += accuracy
-                                history.add(result)
-                                if (history.size > HISTORY_SIZE) history.removeAt(0)
+                if (settings.scale != Scale.NONE && settings.scaleDiagram) {
+                    ScaleDiagramCard(
+                        settings.scale, pitchIndex, settings.octaveShift, liveNote, guitar = settings.diagramGuitar,
+                        sizeScale = settings.diagramScale,
+                        onResize = { settings.diagramScale = it }
+                    )
+                }
+                if (showScaleDialog) {
+                    ScaleDiagramDialog(
+                        settings.scale, pitchIndex, if (soundEnabled) audioManager else null,
+                        guitar = settings.diagramGuitar,
+                        onGuitarChange = { showGuitar(it) },
+                        baseHz = settings.baseHz,
+                        octave = settings.octaveNumber,
+                        octaveShift = settings.octaveShift,
+                        live = isPlaying, // playing: show what plays, bigger
+                        liveNote = liveNote
+                    ) { showScaleDialog = false }
+                }
 
-                                // Optional: on the beat and the right length, fade the click so they carry the rhythm
-                                // Optional: on the beat and the right length, the chosen aids fade so the
-                                // player carries the rhythm; losing it brings them back for a while
-                                if (isPlaying) {
-                                    val good = accuracy >= 0.8f && pressOnsetError <= ONSET_TOLERANCE
-                                    val fading = settings.fadingAids
-                                    if (fading.isNotEmpty()) fader.onHold(good, fading, settings.fadeAuto, settings.fadePace)
-                                    musicLevel.onHold(good) // the melody opens up as the rhythm settles
-                                }
+                // Transport: << - [play/stop] + >> (a long press on play/stop: when it stops by itself)
+                TransportRow(
+                    isPlaying = isPlaying,
+                    bpm = pendingBpm,
+                    onPlayStop = { if (isPlaying) stopPlaying() else startPlaying() },
+                    onPrevMark = { pendingBpm = Tempo.previousMark(pendingBpm) },
+                    onMinus = { pendingBpm = Tempo.clamp(pendingBpm - Tempo.STEP) },
+                    onPlus = { pendingBpm = Tempo.clamp(pendingBpm + Tempo.STEP) },
+                    onNextMark = { pendingBpm = Tempo.nextMark(pendingBpm) },
+                    autoStopSec = settings.autoStopSec,
+                    onAutoStop = { settings.autoStopSec = it; lastActivityAt = SystemClock.uptimeMillis() },
+                    backgroundPlay = settings.backgroundPlay,
+                    onBackgroundPlay = {
+                        settings.backgroundPlay = it
+                        // The Stop button lives in a notification: ask to show it (Android 13+)
+                        if (it && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                )
 
-                                if (lesson == null) {
-                                    val good = accuracy >= 0.8f && (onsetMs == null || abs(onsetMs) <= ONSET_OK_MS * 2)
-                                    if (good) {
-                                        freeStreak++
-                                        settings.freeStars = settings.freeStars + 1
-                                        if (freeStreak == fibonacciMilestone(freeLevel)) {
-                                            freeLevel++
-                                            bonusStars = freeStreak
-                                            bonusLevel = freeLevel
-                                            settings.freeStars = settings.freeStars + freeStreak
-                                            // The excitement grows with every milestone: a longer, quicker run of
-                                            // notes, then the buzz, then more stars flying out
-                                            if (soundEnabled) {
-                                                val count = (2 + freeLevel).coerceAtMost(9)
-                                                audioManager.playChime(
-                                                    DoubleArray(count) { Scale.MAJOR.hz(523.25, it) },
-                                                    gapMs = (110 - freeLevel * 8).coerceAtLeast(55),
-                                                    level = (0.18 + 0.02 * freeLevel).coerceAtMost(0.3)
-                                                )
-                                            }
-                                            if (vibrationEnabled && freeLevel >= 3) hapticManager.celebrate()
-                                            scope.launch {
-                                                bonusBurst.snapTo(0f)
-                                                bonusBurst.animateTo(1f, animationSpec = tween(durationMillis = 900 + 120 * freeLevel.coerceAtMost(6)))
-                                            }
+                // Target: lesson banner or the note values, and after a line the rest between notes: a
+                // tap on it opens the rests underneath; picking one closes them again
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (currentLesson != null) 92.dp else 60.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                        if (currentLesson != null) {
+                            LessonPager(
+                                current = currentLesson,
+                                currentProgress = lessonProgress,
+                                progressManager = progressManager,
+                                bpm = playBpm,
+                                onChange = onLessonChange
+                            )
+                        } else {
+                            NoteValuePicker(selected = freeNote, timeSignature = timeSignature, onSelect = { freeNote = it; lastResult = null; history.clear() })
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .padding(horizontal = 6.dp)
+                            .width(1.5.dp)
+                            .height(34.dp)
+                            .background(Ink.copy(alpha = 0.4f))
+                    )
+                    RestChip(selected = restChoice, open = restOpen, onClick = withTap { restOpen = !restOpen })
+                }
+                if (restOpen) {
+                    RestPicker(
+                        selected = restChoice,
+                        timeSignature = timeSignature,
+                        onSelect = { restChoice = it; restOpen = false },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .padding(horizontal = 8.dp)
+                    )
+                }
+            }
+            val pad: @Composable () -> Unit = {
+                Box(Modifier.size(300.dp * padScale), contentAlignment = Alignment.Center) {
+                Box(Modifier.requiredSize(300.dp).graphicsLayer { scaleX = padScale; scaleY = padScale }, contentAlignment = Alignment.Center) {
+                // Hold pad: beat ripple, progress ring, circle
+                val lightStage = fader.stage(Aid.LIGHT)
+                val lightLevel = settings.lightLevel / 100f * fader.level(Aid.LIGHT)
+                // The flashes at a note's start stay bright longer than the glow: they go last
+                val flashLevel = settings.lightLevel / 100f * (if (lightStage >= 3) 0.4f else 1f)
+                Box(
+                    modifier = Modifier
+                        .size(300.dp)
+                        .pointerInput(Unit) {
+                            // Times come from the touch events themselves (ms-exact), not from when this code
+                            // runs, which can lag a frame: that matters for short notes like sixteenths.
+                            awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val pressedAt = down.uptimeMillis
+                                    isHolding = true
+                                    startTime = pressedAt
+                                    lastInteractionAt = pressedAt
+                                    panelShown = true
+                                    // Pressing while stopped starts playing, with this press as beat 1. While
+                                    // playing, the guide keeps its own time and the press shows against it.
+                                    val pressStartedGuide = !isPlaying
+                                    if (pressStartedGuide) startPlaying(pressedAt) else lastActivityAt = pressedAt
+                                    presses.add(PressMark(pressedAt, null, null))
+                                    runner.press(pressedAt, guideAt(pressedAt))
+                                    while (presses.size > 40) presses.removeAt(0)
+                                    pressSolo = !isPlaying || beatLevel() == 0f || !settings.beatSound // no audible beat
+                                    pressBarPulse = if (!pressStartedGuide && isPlaying && lastBeatAt > 0 && beatInBar >= 0) {
+                                        val pulse = timeSignature.pulseMs(playBpm)
+                                        val ahead = ((pressedAt - lastBeatAt) / pulse).roundToInt() // nearest pulse
+                                        (beatInBar + ahead) % timeSignature.pulsesPerBar
+                                    } else 0 // without the beat, a hold starts a bar
+                                    pressOnsetError = if (pressStartedGuide) 0f else if (isPlaying && lastBeatAt > 0) {
+                                        val interval = timeSignature.pulseMs(playBpm).toFloat()
+                                        val phase = ((pressedAt - lastBeatAt) % interval) / interval
+                                        min(phase, 1f - phase)
+                                    } else 1f
+                                    if (demoMode) {
+                                        // The player's own press, told apart from the guide's cue by every
+                                        // sense: a bell (not the tone), two light taps (not one firm one),
+                                        // a gold rim (not the white flash)
+                                        if (mySoundOn()) {
+                                            audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND))
+                                            // ...and the held note too, a fifth above the guide's, swelling each cycle
+                                            audioManager.instrument2 = settings.instrument
+                                            audioManager.frequency2 = audioManager.frequency * 1.5
+                                            audioManager.startTone2(0.05f)
+                                        }
+                                        // Two light taps, then a steady buzz for the whole press (once the
+                                        // vibration has faded to "taps only", just the taps)
+                                        if (vibOn()) {
+                                            if (fader.stage(Aid.VIBRATION) < 2) hapticManager.touchAndHold() else hapticManager.touch()
+                                        }
+                                        if (lightOn()) scope.launch {
+                                            touchFlash.snapTo(1f)
+                                            touchFlash.animateTo(0f, animationSpec = tween(durationMillis = 400))
                                         }
                                     } else {
-                                        freeStreak = 0
-                                        freeLevel = 0
+                                        val hz = nextNoteHz() // the scale and its diagram walk on even when the sound has faded
+                                        if (mySoundOn()) {
+                                            audioManager.frequency = hz
+                                            audioManager.startTone(0.05f) // swells from here
+                                        }
                                     }
-                                }
+                                    startHoldHaptics(pressedAt)
 
-                                lesson?.let { l ->
-                                    val starsBefore = lessonProgress?.stars ?: 0
-                                    val updated = progressManager.recordAttempt(l.id, accuracy, solo = pressSolo)
-                                    lessonProgress = updated
-                                    if (updated.stars > starsBefore) {
-                                        celebrateStars = updated.stars
-                                        audioManager.playChime(doubleArrayOf(523.25, 659.25, 783.99, 1046.50)) // C E G C
-                                        if (vibrationEnabled) hapticManager.celebrate()
+                                    // Follow the finger until it lifts; leaving the pad doesn't cancel. The first
+                                    // direction of the slide picks what it changes: up/down = tempo (up = faster),
+                                    // sideways = the hold note in free play (toward the longer notes in the picker).
+                                    var releasedAt: Long? = null
+                                    var last = down.position
+                                    var moved = 0f
+                                    var sliding = false
+                                    var vertical = true // axis of this slide, fixed once it starts
+                                    var stepAcc = 0f
+                                    var nudge = 0f // travel since the last "it moved" (a trembling finger doesn't count)
+                                    val nudgePx = 6.dp.toPx()
+                                    val slideStartPx = 36.dp.toPx() // this far before the pad turns into a joystick
+                                    val stepPx = 40.dp.toPx() // one tempo mark per 40 dp, like the << >> buttons
+                                    val noteStepPx = 50.dp.toPx() // one note value per 50 dp
+                                    // Next/previous note value that fits the bar (free play only; a lesson fixes the note)
+                                    fun stepNote(dir: Int) {
+                                        if (lesson != null) return
+                                        val options = NoteLength.entries.filter { settings.timeSignature.fits(it) }
+                                        val next = options.getOrNull(options.indexOf(freeNote) + dir) ?: return
+                                        freeNote = next
+                                        lastResult = null
+                                        history.clear()
+                                        adjustMoved()
                                     }
+                                    // Jump to the next/previous tempo mark and apply it at once (beat + vibration follow live)
+                                    fun jumpMark(dir: Int) {
+                                        val next = if (dir > 0) Tempo.nextMark(pendingBpm) else Tempo.previousMark(pendingBpm)
+                                        if (next != pendingBpm) {
+                                            pendingBpm = next
+                                            playBpm = next
+                                            adjustMoved()
+                                        }
+                                    }
+                                    // Near the pad's border it keeps jumping on its own (faster the longer it stays)
+                                    val edgeRadius = 100.dp.toPx()
+                                    var edgeDir = 0
+                                    var edgeRepeats = 0
+                                    try {
+                                        while (true) {
+                                            val event = if (sliding && edgeDir != 0) {
+                                                withTimeoutOrNull((500L - edgeRepeats * 60).coerceAtLeast(250)) { awaitPointerEvent() }
+                                            } else awaitPointerEvent()
+                                            if (event == null) { // finger resting at the border: auto-repeat
+                                                jumpMark(edgeDir)
+                                                edgeRepeats++
+                                                continue
+                                            }
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed) {
+                                                releasedAt = change.uptimeMillis
+                                                change.consume()
+                                                break
+                                            }
+                                            val d = change.position - last
+                                            last = change.position
+                                            moved += d.getDistance()
+                                            // A slide only when the finger clearly travels one way: a press that
+                                            // wobbles a little stays a note and changes nothing
+                                            val total = change.position - down.position
+                                            val ax = kotlin.math.abs(total.x)
+                                            val ay = kotlin.math.abs(total.y)
+                                            if (!sliding && maxOf(ax, ay) > slideStartPx && maxOf(ax, ay) > 1.6f * minOf(ax, ay)) {
+                                                sliding = true
+                                                vertical = ay >= ax
+                                                // Now a joystick, not a note: everything stops, the wave and the
+                                                // score are cleared, and the graph shows the new rhythm until the finger lifts
+                                                beginAdjust()
+                                            }
+                                            if (sliding) {
+                                                nudge += d.getDistance()
+                                                if (nudge >= nudgePx) { nudge = 0f; adjustMoved() }
+                                            }
+                                            if (sliding && vertical) {
+                                                stepAcc -= d.y // up = faster
+                                                val steps = (stepAcc / stepPx).toInt()
+                                                if (steps != 0) {
+                                                    stepAcc -= steps * stepPx
+                                                    repeat(kotlin.math.abs(steps)) { jumpMark(if (steps > 0) 1 else -1) }
+                                                }
+                                                // Finger resting near the top/bottom border keeps jumping tempo marks
+                                                val fromCenter = last - Offset(size.width / 2f, size.height / 2f)
+                                                val dist = fromCenter.getDistance()
+                                                val lean = if (dist > 0f) -fromCenter.y / dist else 0f
+                                                val newDir = if (dist >= edgeRadius && kotlin.math.abs(lean) > 0.5f) (if (lean > 0) 1 else -1) else 0
+                                                if (newDir != edgeDir) edgeRepeats = 0
+                                                edgeDir = newDir
+                                            } else if (sliding) {
+                                                stepAcc += d.x * sliderSign // toward the longer notes, as laid out in the picker
+                                                val steps = (stepAcc / noteStepPx).toInt()
+                                                if (steps != 0) {
+                                                    stepAcc -= steps * noteStepPx
+                                                    repeat(kotlin.math.abs(steps)) { stepNote(if (steps > 0) 1 else -1) }
+                                                }
+                                            }
+                                            change.consume()
+                                        }
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        isHolding = false // screen went away mid-hold: silence everything
+                                        adjusting = false
+                                        adjustResumed = false
+                                        if (presses.isNotEmpty()) presses.removeAt(presses.lastIndex)
+                                        audioManager.stopTone()
+                                        audioManager.stopTone2()
+                                        hapticManager.stop()
+                                        throw e
+                                    }
+                                    val releaseTime = releasedAt ?: SystemClock.uptimeMillis()
+                                    val heldMs = releaseTime - startTime
+                                    isHolding = false
+                                    audioManager.stopTone()
+                                    audioManager.stopTone2()
+                                    hapticManager.endHold()
+                                    lastInteractionAt = SystemClock.uptimeMillis()
+                                    lastActivityAt = lastInteractionAt
+                                    if (sliding) {
+                                        // The joystick is let go: a change sound, then the new tempo or note
+                                        // from beat 1 (or it goes on, if it already plays from a rest). A slide
+                                        // is never counted as a hold.
+                                        adjustDone()
+                                        return@awaitEachGesture
+                                    }
+                                    if (heldMs < MIN_HOLD_MS) {
+                                        if (presses.isNotEmpty()) presses.removeAt(presses.lastIndex)
+                                        return@awaitEachGesture
+                                    }
+                                    // The ring now counts the rest down. While playing it ends where the guide's
+                                    // next note starts, so it is empty exactly when the next press is due.
+                                    if (isPlaying) {
+                                        restStartedAt = releaseTime
+                                        restEndsAt = guideAt(releaseTime)
+                                            ?.nextNoteStart(releaseTime + currentRestMs / 4)
+                                            ?: (releaseTime + currentRestMs)
+                                    }
+                                    // Demo mode: a softer, lower version of the press sound marks the release
+                                    if (demoMode && mySoundOn()) audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND), release = true)
+
+                                    // The player gets it: let the hint go after a couple of holds
+                                    holdsSinceHint++
+                                    if (holdsSinceHint >= HOLDS_TO_HIDE_HINT) hintVisible = false
+
+                                    val accuracy = progressManager.calculateAccuracy(currentTargetMs, heldMs)
+                                    // Also how far the press was from where the guide's note started
+                                    // (nothing to compare with when this press itself started the guide)
+                                    val onsetMs = if (pressStartedGuide) null else {
+                                        guideAt(startTime)?.let { startTime - it.nearestNoteStart(startTime) }
+                                    }
+                                    val result = HoldResult(heldMs, currentTargetMs, accuracy, onsetMs)
+                                    if (presses.isNotEmpty()) {
+                                        presses[presses.lastIndex] = PressMark(startTime, releaseTime, result.ratio)
+                                    }
+                                    lastResult = result
+                                    val inBand = releaseCoach.onRelease(result.ratio)
+                                    releaseHit = inBand
+                                    scope.launch {
+                                        releaseFlash.snapTo(1f)
+                                        releaseFlash.animateTo(0f, animationSpec = tween(durationMillis = 450))
+                                    }
+                                    goodRun = if (inBand) goodRun + 1 else 0
+                                    runner.release(releaseTime, result.ratio, inBand, goodRun)
+                                    sessionHolds++
+                                    sessionAccuracy += accuracy
+                                    history.add(result)
+                                    if (history.size > HISTORY_SIZE) history.removeAt(0)
+
+                                    // Optional: on the beat and the right length, fade the click so they carry the rhythm
+                                    // Optional: on the beat and the right length, the chosen aids fade so the
+                                    // player carries the rhythm; losing it brings them back for a while
+                                    if (isPlaying) {
+                                        val good = accuracy >= 0.8f && pressOnsetError <= ONSET_TOLERANCE
+                                        val fading = settings.fadingAids
+                                        if (fading.isNotEmpty()) fader.onHold(good, fading, settings.fadeAuto, settings.fadePace)
+                                        musicLevel.onHold(good) // the melody opens up as the rhythm settles
+                                    }
+
+                                    if (lesson == null) {
+                                        val good = accuracy >= 0.8f && (onsetMs == null || abs(onsetMs) <= ONSET_OK_MS * 2)
+                                        if (good) {
+                                            freeStreak++
+                                            settings.freeStars = settings.freeStars + 1
+                                            if (freeStreak == fibonacciMilestone(freeLevel)) {
+                                                freeLevel++
+                                                bonusStars = freeStreak
+                                                bonusLevel = freeLevel
+                                                settings.freeStars = settings.freeStars + freeStreak
+                                                // The excitement grows with every milestone: a longer, quicker run of
+                                                // notes, then the buzz, then more stars flying out
+                                                if (soundEnabled) {
+                                                    val count = (2 + freeLevel).coerceAtMost(9)
+                                                    audioManager.playChime(
+                                                        DoubleArray(count) { Scale.MAJOR.hz(523.25, it) },
+                                                        gapMs = (110 - freeLevel * 8).coerceAtLeast(55),
+                                                        level = (0.18 + 0.02 * freeLevel).coerceAtMost(0.3)
+                                                    )
+                                                }
+                                                if (vibrationEnabled && freeLevel >= 3) hapticManager.celebrate()
+                                                scope.launch {
+                                                    bonusBurst.snapTo(0f)
+                                                    bonusBurst.animateTo(1f, animationSpec = tween(durationMillis = 900 + 120 * freeLevel.coerceAtMost(6)))
+                                                }
+                                            }
+                                        } else {
+                                            freeStreak = 0
+                                            freeLevel = 0
+                                        }
+                                    }
+
+                                    lesson?.let { l ->
+                                        val starsBefore = lessonProgress?.stars ?: 0
+                                        val updated = progressManager.recordAttempt(l.id, accuracy, solo = pressSolo)
+                                        lessonProgress = updated
+                                        if (updated.stars > starsBefore) {
+                                            celebrateStars = updated.stars
+                                            audioManager.playChime(doubleArrayOf(523.25, 659.25, 783.99, 1046.50)) // C E G C
+                                            if (vibrationEnabled) hapticManager.celebrate()
+                                        }
+                                    }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    // Beat ripple: expands and fades behind everything (draw-only, no layout change). While
+                    // holding, the release ring takes its place outside the pad.
+                    if (isPlaying && !isHolding) {
+                        Box(
+                            modifier = Modifier
+                                .size(262.dp)
+                                .graphicsLayer {
+                                    val p = ripple.value
+                                    val reach = if (beatInBar == 0) 0.2f else 0.12f // beat 1 ripples further
+                                    scaleX = 1f + reach * p
+                                    scaleY = 1f + reach * p
+                                    alpha = (1f - p) * 0.8f * PULSE_ALPHA[fader.stage(Aid.PULSE)] // the pulse fades with the graph's
                                 }
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                // Beat ripple: expands and fades behind everything (draw-only, no layout change)
-                if (isPlaying) {
+                                .border(width = 3.dp, color = RingBlue, shape = CircleShape)
+                        )
+                    }
+
+                    // Rest ring: during a rest a gray ring widens around the pad, reaching its full
+                    // size exactly when the rest is over and the next note is due
                     Box(
                         modifier = Modifier
                             .size(262.dp)
                             .graphicsLayer {
-                                val p = ripple.value
-                                val reach = if (beatInBar == 0) 0.2f else 0.12f // beat 1 ripples further
-                                scaleX = 1f + reach * p
-                                scaleY = 1f + reach * p
-                                alpha = (1f - p) * 0.8f * PULSE_ALPHA[fader.stage(Aid.PULSE)] // the pulse fades with the graph's
+                                val r = restProgress(now())
+                                if (r < 0f) alpha = 0f else {
+                                    scaleX = 1f + 0.2f * r
+                                    scaleY = 1f + 0.2f * r
+                                    alpha = 0.9f - 0.6f * r
+                                }
                             }
-                            .border(width = 3.dp, color = RingBlue, shape = CircleShape)
+                            .border(width = 4.dp, color = RestGray, shape = CircleShape)
                     )
-                }
 
-                // Rest ring: during a rest a gray ring widens around the pad, reaching its full
-                // size exactly when the rest is over and the next note is due
-                Box(
-                    modifier = Modifier
-                        .size(262.dp)
-                        .graphicsLayer {
-                            val r = restProgress(now())
-                            if (r < 0f) alpha = 0f else {
-                                scaleX = 1f + 0.2f * r
-                                scaleY = 1f + 0.2f * r
-                                alpha = 0.9f - 0.6f * r
+                    // Progress ring, drawn from the clock. While holding it fills toward the target (green =
+                    // release now, red = too long) and each further lap paints over it in a shade. After the
+                    // release it empties in gray over the rest. In demo mode it follows the app's guide instead.
+                    val pulses = targetNote.beats * timeSignature.pulsesPerQuarter
+                    Canvas(modifier = Modifier.size(262.dp)) {
+                        val t = now()
+                        val stroke = 9.dp.toPx()
+                        val inset = stroke / 2
+                        val arcSize = Size(size.width - stroke, size.height - stroke)
+
+                        var sweep = 0f            // how much of the ring is painted, 0..1
+                        var color = RingBlue
+                        var under: Color? = null  // the full ring as the previous lap left it
+                        var noteFraction = 0f     // progress through the note, for lighting the pulse marks
+                        var cap = StrokeCap.Round // a rest's countdown has a flat end, so it visibly reaches zero
+                        val g = if (demoMode && guideRunning) guideAt(t) else null
+                        when {
+                            g != null -> if (t >= g.at) {
+                                val pos = (t - g.at) % g.cycleMs
+                                if (pos < g.noteMs) {
+                                    sweep = pos.toFloat() / g.noteMs
+                                    noteFraction = sweep
+                                } else {
+                                    sweep = 1f - (pos - g.noteMs).toFloat() / g.restMs
+                                    color = RestGray
+                                    cap = StrokeCap.Butt
+                                }
                             }
-                        }
-                        .border(width = 4.dp, color = RestGray, shape = CircleShape)
-                )
-
-                // Progress ring, drawn from the clock. While holding it fills toward the target (green =
-                // release now, red = too long) and each further lap paints over it in a shade. After the
-                // release it empties in gray over the rest. In demo mode it follows the app's guide instead.
-                val pulses = targetNote.beats * timeSignature.pulsesPerQuarter
-                Canvas(modifier = Modifier.size(262.dp)) {
-                    val t = now()
-                    val stroke = 9.dp.toPx()
-                    val inset = stroke / 2
-                    val arcSize = Size(size.width - stroke, size.height - stroke)
-
-                    var sweep = 0f            // how much of the ring is painted, 0..1
-                    var color = RingBlue
-                    var under: Color? = null  // the full ring as the previous lap left it
-                    var noteFraction = 0f     // progress through the note, for lighting the pulse marks
-                    var cap = StrokeCap.Round // a rest's countdown has a flat end, so it visibly reaches zero
-                    val g = if (demoMode && guideRunning) guideAt(t) else null
-                    when {
-                        g != null -> if (t >= g.at) {
-                            val pos = (t - g.at) % g.cycleMs
-                            if (pos < g.noteMs) {
-                                sweep = pos.toFloat() / g.noteMs
+                            isHolding -> {
+                                val look = lapLook((t - startTime).toFloat() / targetMs, RingBlue)
+                                under = look.under
+                                color = look.fill
+                                sweep = look.fraction
                                 noteFraction = sweep
-                            } else {
-                                sweep = 1f - (pos - g.noteMs).toFloat() / g.restMs
+                            }
+                            restStartedAt > 0 && t < restEndsAt -> {
+                                sweep = 1f - (t - restStartedAt).toFloat() / (restEndsAt - restStartedAt)
                                 color = RestGray
                                 cap = StrokeCap.Butt
                             }
                         }
-                        isHolding -> {
-                            val look = lapLook((t - startTime).toFloat() / targetMs, RingBlue)
-                            under = look.under
-                            color = look.fill
-                            sweep = look.fraction
-                            noteFraction = sweep
-                        }
-                        restStartedAt > 0 && t < restEndsAt -> {
-                            sweep = 1f - (t - restStartedAt).toFloat() / (restEndsAt - restStartedAt)
-                            color = RestGray
-                            cap = StrokeCap.Butt
-                        }
-                    }
 
-                    drawArc(
-                        color = Ink.copy(alpha = 0.12f),
-                        startAngle = 0f, sweepAngle = 360f, useCenter = false,
-                        topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke)
-                    )
-                    under?.let {
                         drawArc(
-                            color = it,
+                            color = Ink.copy(alpha = 0.12f),
                             startAngle = 0f, sweepAngle = 360f, useCenter = false,
                             topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke)
                         )
-                    }
-                    if (sweep > 0f) drawArc(
-                        color = color,
-                        startAngle = -90f, sweepAngle = 360f * sweep.coerceIn(0f, 1f), useCenter = false,
-                        topLeft = Offset(inset, inset), size = arcSize,
-                        style = Stroke(stroke, cap = cap)
-                    )
-                    // Pulse marks: one per click of the time signature (eighths in 6/8), so the fill moves
-                    // with the beat; where a new bar starts, the mark is bigger and gold
-                    val radius = (size.width - stroke) / 2
-                    var k = 1
-                    while (k < pulses) {
-                        val angle = Math.toRadians((-90.0 + 360.0 * k / pulses))
-                        val barStart = (pressBarPulse + k) % timeSignature.pulsesPerBar == 0
-                        val lit = noteFraction * pulses >= k // lit as the fill passes (each lap)
-                        drawCircle(
-                            color = if (barStart) StarGold.copy(alpha = if (lit) 1f else 0.55f)
-                                else Ink.copy(alpha = if (lit) 0.9f else 0.3f),
-                            radius = stroke * if (barStart) 0.5f else 0.32f,
-                            center = Offset(center.x + radius * kotlin.math.cos(angle).toFloat(), center.y + radius * kotlin.math.sin(angle).toFloat())
+                        under?.let {
+                            drawArc(
+                                color = it,
+                                startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                                topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke)
+                            )
+                        }
+                        if (sweep > 0f) drawArc(
+                            color = color,
+                            startAngle = -90f, sweepAngle = 360f * sweep.coerceIn(0f, 1f), useCenter = false,
+                            topLeft = Offset(inset, inset), size = arcSize,
+                            style = Stroke(stroke, cap = cap)
                         )
-                        k++
-                    }
-                }
-
-                // Main circle: fixed size, never moves. With the light on, the hold fills it from the
-                // bottom on the same cycle as the ring: it grows brighter as it rises, and once full it
-                // starts over in the next lap's shade.
-                Box(
-                    modifier = Modifier
-                        .size(240.dp)
-                        .clip(CircleShape)
-                        .background(PadBlue)
-                        .drawBehind {
-                            if (lightOn() && isHolding && lightStage < 2) {
-                                val look = lapLook((now() - startTime).toFloat() / targetMs, FillBlue)
-                                val below = look.under ?: PadBlue
-                                if (look.under != null) drawRect(below)
-                                val top = size.height * (1f - look.fraction)
-                                val glow = (if (demoMode) 1f else 0.35f + 0.65f * look.fraction) * lightLevel // dim to bright, like the tone
-                                drawRect(lerp(below, look.fill, glow), topLeft = Offset(0f, top), size = Size(size.width, size.height - top))
-                            }
-                            val f = flash.value
-                            if (f > 0f) drawRect(Color.White.copy(alpha = 0.55f * f * flashLevel)) // demo: a note starts
-                            val tf = touchFlash.value
-                            if (tf > 0f) drawCircle( // demo: the player's own press
-                                StarGold.copy(alpha = tf * flashLevel),
-                                radius = size.minDimension / 2 - 7.dp.toPx(),
-                                style = Stroke(14.dp.toPx())
+                        // Pulse marks: one per click of the time signature (eighths in 6/8), so the fill moves
+                        // with the beat; where a new bar starts, the mark is bigger and gold
+                        val radius = (size.width - stroke) / 2
+                        var k = 1
+                        while (k < pulses) {
+                            val angle = Math.toRadians((-90.0 + 360.0 * k / pulses))
+                            val barStart = (pressBarPulse + k) % timeSignature.pulsesPerBar == 0
+                            val lit = noteFraction * pulses >= k // lit as the fill passes (each lap)
+                            drawCircle(
+                                color = if (barStart) StarGold.copy(alpha = if (lit) 1f else 0.55f)
+                                    else Ink.copy(alpha = if (lit) 0.9f else 0.3f),
+                                radius = stroke * if (barStart) 0.5f else 0.32f,
+                                center = Offset(center.x + radius * kotlin.math.cos(angle).toFloat(), center.y + radius * kotlin.math.sin(angle).toFloat())
                             )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isPlaying) BarDots(timeSignature, beatInBar, Modifier.align(Alignment.BottomCenter).padding(bottom = 34.dp).alpha(PULSE_ALPHA[fader.stage(Aid.PULSE)]))
-                    PadLabel(
-                        holdPhase = {
-                            if (!isHolding) 0 else {
-                                val p = (clock.longValue - startTime).toFloat() / currentTargetMs
-                                if (p > 1f + GOOD_WINDOW) 3 else if (p >= 1f - GOOD_WINDOW) 2 else 1
-                            }
-                        },
-                        hintVisible = hintVisible,
-                        demoMode = demoMode,
-                        targetSeconds = targetMs / 1000.0
-                    )
-                }
-
-                // When to let go: the ring shrinking onto the target band (fades with the graph's pulse)
-                Canvas(Modifier.size(240.dp)) {
-                    val t = now()
-                    drawReleaseRing(
-                        progress = if (isHolding) (t - startTime).toFloat() / targetMs else null,
-                        window = releaseCoach.window,
-                        noteMs = targetMs,
-                        flash = releaseFlash.value,
-                        flashHit = releaseHit,
-                        alpha = PULSE_ALPHA[fader.stage(Aid.PULSE)]
-                    )
-                }
-
-                // Free play bonus: stars fly out of the pad, more of them at every milestone
-                val burst = bonusBurst.value
-                if (burst > 0f && burst < 1f) {
-                    Canvas(Modifier.size(300.dp)) {
-                        val n = 5 + 3 * bonusLevel.coerceAtMost(7)
-                        val reach = size.minDimension * (0.3f + 0.25f * burst)
-                        for (i in 0 until n) {
-                            val ang = 2.0 * Math.PI * i / n + bonusLevel
-                            val c = Offset(
-                                center.x + reach * kotlin.math.cos(ang).toFloat(),
-                                center.y + reach * kotlin.math.sin(ang).toFloat()
-                            )
-                            drawStar(c, 7.dp.toPx() * (1f + 0.15f * bonusLevel.coerceAtMost(6)), StarGold.copy(alpha = 1f - burst))
+                            k++
                         }
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.alpha((1.6f - burst * 1.6f).coerceIn(0f, 1f))) {
-                        Text("+$bonusStars ★", color = StarGold, fontSize = (26 + 3 * bonusLevel.coerceAtMost(6)).sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                        Text(stringResource(R.string.free_streak, bonusStars), color = Color.White, fontSize = 16.sp)
-                    }
-                }
-            }
 
-            Spacer(modifier = Modifier.weight(1f))
-
-            // Bottom: the live graph, the last result and a gentle tip (fixed height)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(112.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Bottom
-            ) {
-                // Beat ticks on the graph's time axis: the real beats when the beat plays, else counted from the guide
-                val pulseMs = timeSignature.pulseMs(playBpm)
-                val beatTicks = when {
-                    isPlaying && lastBeatAt > 0 && beatInBar >= 0 ->
-                        BeatTicks(lastBeatAt - beatInBar * pulseMs, pulseMs, timeSignature.pulsesPerBar)
-                    else -> anchors.lastOrNull { it.active }
-                        ?.let { BeatTicks(it.at.toDouble(), pulseMs, timeSignature.pulsesPerBar) }
-                }
-                // A long press on the graph: the running man, and whether the pulse fades. The man
-                // also has his own small button at the graph's right end.
-                Box {
-                    LiveGraph(
-                        now = now,
-                        anchors = anchors,
-                        presses = presses,
-                        beats = if (adjusting) BeatTicks(0.0, pulseMs, timeSignature.pulsesPerBar) else beatTicks,
-                        // Changing: the width stays as it was when the drag began, so the new rhythm
-                        // visibly grows or shrinks (at least one note and rest always fit)
-                        windowMs = if (adjusting) maxOf(previewWindowMs, targetMs + restMs) else windowMs,
-                        preview = if (adjusting) GuideAnchor(0L, targetMs, restMs) else null,
-                        guideAlpha = PULSE_ALPHA[fader.stage(Aid.PULSE)],
-                        futureVisible = PULSE_AHEAD[fader.stage(Aid.PULSE)],
-                        myMarker = true,          // the player's finger on the "now" line
-                        guideMarker = demoMode,   // imitate: the app's finger too, in violet
-                        overlay = if (!settings.practiceRunner) null else { x, high, low ->
-                            val t = now()
-                            runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))
-                            with(runner) { draw(t, x, high, low) }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(64.dp)
-                            .padding(horizontal = 16.dp)
-                            .combinedClickable(
-                                interactionSource = null,
-                                indication = null,
-                                onLongClickLabel = stringResource(R.string.cd_cue_levels),
-                                onLongClick = { graphMenu = true },
-                                onClick = {}
-                            )
-                    )
-                    DropdownMenu(expanded = graphMenu, onDismissRequest = { graphMenu = false }) {
-                        Column(
-                            Modifier
-                                .width(270.dp)
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(stringResource(R.string.runner_title), fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                Switch(checked = settings.practiceRunner, onCheckedChange = { settings.practiceRunner = it })
-                            }
-                            FadeSwitches(settings, Aid.PULSE)
-                        }
-                    }
-                    val runnerDesc = stringResource(R.string.runner_title)
+                    // Main circle: fixed size, never moves. With the light on, the hold fills it from the
+                    // bottom on the same cycle as the ring: it grows brighter as it rises, and once full it
+                    // starts over in the next lap's shade.
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(end = 2.dp)
-                            .size(30.dp)
+                            .size(240.dp)
                             .clip(CircleShape)
-                            .background(if (settings.practiceRunner) StarGold.copy(alpha = 0.25f) else Color.Transparent)
-                            .border(1.dp, if (settings.practiceRunner) StarGold else Ink.copy(alpha = 0.3f), CircleShape)
-                            .clickable { settings.practiceRunner = !settings.practiceRunner }
-                            .semantics {
-                                contentDescription = runnerDesc
-                                stateDescription = if (settings.practiceRunner) "on" else "off"
+                            .background(PadBlue)
+                            .drawBehind {
+                                if (lightOn() && isHolding && lightStage < 2 && targetMs < settings.fastLightMs) {
+                                    // A quick note: no fill to follow, the whole pad changes color at each
+                                    // note (two shades in turn) and glows brightest right at its start
+                                    val p = (now() - startTime).toFloat() / targetMs
+                                    val lap = p.toInt()
+                                    val pop = (1f - (p - lap) * 3f).coerceAtLeast(0f)
+                                    val shade = if (lap % 2 == 0) FillBlue else lapShade(FillBlue)
+                                    drawRect(lerp(PadBlue, shade, (0.55f + 0.45f * pop) * lightLevel))
+                                } else if (lightOn() && isHolding && lightStage < 2) {
+                                    val look = lapLook((now() - startTime).toFloat() / targetMs, FillBlue)
+                                    val below = look.under ?: PadBlue
+                                    if (look.under != null) drawRect(below)
+                                    val top = size.height * (1f - look.fraction)
+                                    val glow = (if (demoMode) 1f else 0.35f + 0.65f * look.fraction) * lightLevel // dim to bright, like the tone
+                                    drawRect(lerp(below, look.fill, glow), topLeft = Offset(0f, top), size = Size(size.width, size.height - top))
+                                }
+                                val f = flash.value
+                                if (f > 0f) drawRect(Color.White.copy(alpha = 0.55f * f * flashLevel)) // demo: a note starts
+                                val tf = touchFlash.value
+                                if (tf > 0f) drawCircle( // demo: the player's own press
+                                    StarGold.copy(alpha = tf * flashLevel),
+                                    radius = size.minDimension / 2 - 7.dp.toPx(),
+                                    style = Stroke(14.dp.toPx())
+                                )
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.DirectionsRun,
-                            contentDescription = null,
-                            tint = if (settings.practiceRunner) StarGold else Ink.copy(alpha = 0.5f),
-                            modifier = Modifier.size(20.dp)
+                        if (isPlaying) BarDots(timeSignature, beatInBar, Modifier.align(Alignment.BottomCenter).padding(bottom = 34.dp).alpha(PULSE_ALPHA[fader.stage(Aid.PULSE)]))
+                        PadLabel(
+                            holdPhase = {
+                                if (!isHolding) 0 else {
+                                    val p = (clock.longValue - startTime).toFloat() / currentTargetMs
+                                    if (p > 1f + GOOD_WINDOW) 3 else if (p >= 1f - GOOD_WINDOW) 2 else 1
+                                }
+                            },
+                            hintVisible = hintVisible,
+                            demoMode = demoMode,
+                            targetSeconds = targetMs / 1000.0
                         )
                     }
-                }
-                val result = lastResult
-                val onsetText = result?.onsetMs?.let { ms ->
-                    when {
-                        abs(ms) <= ONSET_OK_MS -> stringResource(R.string.onset_on_time)
-                        ms > 0 -> stringResource(R.string.onset_late, ms.toInt())
-                        else -> stringResource(R.string.onset_early, (-ms).toInt())
+
+                    // When to let go: the ring shrinking onto the target band (fades with the graph's pulse)
+                    // It closes in from outside the pad onto its outer ring, in place of the beat's
+                    // widening ripple (hidden while holding), so the finger never covers it
+                    Canvas(Modifier.requiredSize(340.dp)) {
+                        val t = now()
+                        drawReleaseRing(
+                            targetRadius = 131.dp.toPx(),
+                            maxGap = 38.dp.toPx(),
+                            progress = if (isHolding) (t - startTime).toFloat() / targetMs else null,
+                            window = releaseCoach.window,
+                            noteMs = targetMs,
+                            flash = releaseFlash.value,
+                            flashHit = releaseHit,
+                            alpha = PULSE_ALPHA[fader.stage(Aid.PULSE)]
+                        )
+                    }
+
+                    // Free play bonus: stars fly out of the pad, more of them at every milestone
+                    val burst = bonusBurst.value
+                    if (burst > 0f && burst < 1f) {
+                        Canvas(Modifier.size(300.dp)) {
+                            val n = 5 + 3 * bonusLevel.coerceAtMost(7)
+                            val reach = size.minDimension * (0.3f + 0.25f * burst)
+                            for (i in 0 until n) {
+                                val ang = 2.0 * Math.PI * i / n + bonusLevel
+                                val c = Offset(
+                                    center.x + reach * kotlin.math.cos(ang).toFloat(),
+                                    center.y + reach * kotlin.math.sin(ang).toFloat()
+                                )
+                                drawStar(c, 7.dp.toPx() * (1f + 0.15f * bonusLevel.coerceAtMost(6)), StarGold.copy(alpha = 1f - burst))
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.alpha((1.6f - burst * 1.6f).coerceIn(0f, 1f))) {
+                            Text("+$bonusStars ★", color = StarGold, fontSize = (26 + 3 * bonusLevel.coerceAtMost(6)).sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                            Text(stringResource(R.string.free_streak, bonusStars), color = Color.White, fontSize = 16.sp)
+                        }
                     }
                 }
-                // Once the round is over, the last hold's numbers matter less than the whole round:
-                // show its summary and a word that invites another round
-                val roundOver = !isPlaying && !isHolding && sessionHolds > 0
-                val average = if (sessionHolds > 0) (sessionAccuracy / sessionHolds * 100).roundToInt() else 0
-                Text(
-                    text = when {
-                        roundOver -> stringResource(R.string.session_summary, sessionHolds, average)
-                        result != null -> stringResource(
-                            R.string.lesson_result, result.heldMs / 1000.0, (result.ratio * 100).roundToInt()
-                        ) + (onsetText?.let { "  ·  $it" } ?: "")
-                        demoMode -> stringResource(R.string.hint_demo)
-                        currentLesson != null -> stringResource(R.string.hint_lesson)
-                        else -> stringResource(R.string.hint_free_play)
-                    },
-                    fontSize = if (roundOver) 16.sp else 14.sp,
-                    maxLines = 1,
-                    color = when {
-                        roundOver -> MaterialTheme.colorScheme.primary
-                        result != null -> scoreColor(result.ratio)
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-                val tip = timingTip(history)
-                Text(
-                    text = when {
-                        roundOver -> stringResource(
-                            if (average >= 85) R.string.session_great
-                            else if (average >= 60) R.string.session_good
-                            else R.string.session_try
+                }
+                }
+            }
+            val graph: @Composable () -> Unit = {
+                // Bottom: the live graph, the last result and a gentle tip (fixed height)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(112.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom
+                ) {
+                    // Beat ticks on the graph's time axis: the real beats when the beat plays, else counted from the guide
+                    val pulseMs = timeSignature.pulseMs(playBpm)
+                    val beatTicks = when {
+                        isPlaying && lastBeatAt > 0 && beatInBar >= 0 ->
+                            BeatTicks(lastBeatAt - beatInBar * pulseMs, pulseMs, timeSignature.pulsesPerBar)
+                        else -> anchors.lastOrNull { it.active }
+                            ?.let { BeatTicks(it.at.toDouble(), pulseMs, timeSignature.pulsesPerBar) }
+                    }
+                    // A long press on the graph: the running man, and whether the pulse fades. The man
+                    // also has his own small button at the graph's right end.
+                    Box {
+                        LiveGraph(
+                            now = now,
+                            anchors = anchors,
+                            presses = presses,
+                            beats = if (adjusting) BeatTicks(0.0, pulseMs, timeSignature.pulsesPerBar) else beatTicks,
+                            // Changing: the width stays as it was when the drag began, so the new rhythm
+                            // visibly grows or shrinks (at least one note and rest always fit)
+                            windowMs = if (adjusting) maxOf(previewWindowMs, targetMs + restMs) else windowMs,
+                            preview = if (adjusting) GuideAnchor(0L, targetMs, restMs) else null,
+                            guideAlpha = PULSE_ALPHA[fader.stage(Aid.PULSE)],
+                            futureVisible = PULSE_AHEAD[fader.stage(Aid.PULSE)],
+                            myMarker = true,          // the player's finger on the "now" line
+                            guideMarker = demoMode,   // imitate: the app's finger too, in violet
+                            overlay = if (!settings.practiceRunner) null else { x, high, low ->
+                                val t = now()
+                                // Only listening: after a few seconds he plays by himself (and his mate joins, if on)
+                                runner.duo = settings.runnerPair
+                                runner.autoTick(t, guideAt(t), enabled = isPlaying && !isHolding && !adjusting)
+                                runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))
+                                with(runner) { draw(t, x, high, low) }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(64.dp)
+                                .padding(horizontal = 16.dp)
+                                // Pinch, as on any phone: fingers apart sideways = wider waves = slower,
+                                // together = faster; apart up/down = a longer note, together = a shorter
+                                // one. Like the pad's joystick, the music waits meanwhile and the graph
+                                // shows the new wave; it plays again when the fingers lift.
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        var started = false
+                                        var axis = 0 // 0 undecided, 1 sideways (tempo), 2 up/down (note)
+                                        var startDx = 0f
+                                        var startDy = 0f
+                                        var startBpm = playBpm
+                                        var noteAcc = 0f
+                                        var lastDy = 0f
+                                        val decidePx = 14.dp.toPx()
+                                        val noteStepPx = 40.dp.toPx()
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val fingers = event.changes.filter { it.pressed }
+                                                if (fingers.isEmpty()) break
+                                                if (fingers.size < 2) continue
+                                                val dx = abs(fingers[0].position.x - fingers[1].position.x)
+                                                val dy = abs(fingers[0].position.y - fingers[1].position.y)
+                                                if (!started) {
+                                                    started = true
+                                                    startDx = dx.coerceAtLeast(1f)
+                                                    startDy = dy
+                                                    lastDy = dy
+                                                    startBpm = playBpm
+                                                    beginAdjust()
+                                                }
+                                                event.changes.forEach { it.consume() }
+                                                if (axis == 0) {
+                                                    val mx = abs(dx - startDx)
+                                                    val my = abs(dy - startDy)
+                                                    if (maxOf(mx, my) > decidePx) axis = if (mx >= my) 1 else 2
+                                                }
+                                                if (axis == 1) {
+                                                    val v = (startBpm * startDx / dx.coerceAtLeast(1f)).roundToInt().coerceIn(Tempo.MIN, Tempo.MAX)
+                                                    if (v != playBpm) {
+                                                        pendingBpm = v
+                                                        playBpm = v
+                                                        adjustMoved()
+                                                    }
+                                                } else if (axis == 2 && lesson == null) {
+                                                    noteAcc += dy - lastDy
+                                                    lastDy = dy
+                                                    val options = NoteLength.entries.filter { settings.timeSignature.fits(it) }
+                                                    while (abs(noteAcc) >= noteStepPx) {
+                                                        val dir = if (noteAcc > 0) 1 else -1
+                                                        noteAcc -= dir * noteStepPx
+                                                        options.getOrNull(options.indexOf(freeNote) + dir)?.let {
+                                                            freeNote = it
+                                                            adjustMoved()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } finally {
+                                            if (started) adjustDone()
+                                        }
+                                    }
+                                }
+                                .combinedClickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                    onLongClickLabel = stringResource(R.string.cd_cue_levels),
+                                    onLongClick = { graphMenu = true },
+                                    onClick = {}
+                                )
                         )
-                        else -> tip?.let { stringResource(it) } ?: ""
-                    },
-                    fontSize = if (roundOver) 14.sp else 12.sp,
-                    maxLines = 1,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                        DropdownMenu(expanded = graphMenu, onDismissRequest = { graphMenu = false }) {
+                            Column(
+                                Modifier
+                                    .width(270.dp)
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(stringResource(R.string.runner_title), fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                    Switch(checked = settings.practiceRunner, onCheckedChange = { settings.practiceRunner = it })
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(stringResource(R.string.runner_pair), fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                    Switch(
+                                        checked = settings.runnerPair,
+                                        enabled = settings.practiceRunner,
+                                        onCheckedChange = { settings.runnerPair = it }
+                                    )
+                                }
+                                FadeSwitches(settings, Aid.PULSE)
+                            }
+                        }
+                        val runnerDesc = stringResource(R.string.runner_title)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(end = 2.dp)
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(if (settings.practiceRunner) StarGold.copy(alpha = 0.25f) else Color.Transparent)
+                                .border(1.dp, if (settings.practiceRunner) StarGold else Ink.copy(alpha = 0.3f), CircleShape)
+                                // A tap: off → one man → two men (the second one plays along in auto mode) → off
+                                .clickable(onClick = withTap {
+                                    when {
+                                        !settings.practiceRunner -> { settings.practiceRunner = true; settings.runnerPair = false }
+                                        !settings.runnerPair -> settings.runnerPair = true
+                                        else -> { settings.practiceRunner = false; settings.runnerPair = false }
+                                    }
+                                })
+                                .semantics {
+                                    contentDescription = runnerDesc
+                                    stateDescription = when {
+                                        !settings.practiceRunner -> "off"
+                                        settings.runnerPair -> "2"
+                                        else -> "1"
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val tint = if (settings.practiceRunner) StarGold else Ink.copy(alpha = 0.5f)
+                            if (settings.practiceRunner && settings.runnerPair) {
+                                // Two of the same little man, the second smaller and behind
+                                Icon(
+                                    Icons.AutoMirrored.Filled.DirectionsRun, contentDescription = null, tint = tint.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(15.dp).offset(x = (-5).dp, y = 2.dp)
+                                )
+                                Icon(
+                                    Icons.AutoMirrored.Filled.DirectionsRun, contentDescription = null, tint = tint,
+                                    modifier = Modifier.size(17.dp).offset(x = 5.dp, y = (-1).dp)
+                                )
+                            } else {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.DirectionsRun,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                    val result = lastResult
+                    val onsetText = result?.onsetMs?.let { ms ->
+                        when {
+                            abs(ms) <= ONSET_OK_MS -> stringResource(R.string.onset_on_time)
+                            ms > 0 -> stringResource(R.string.onset_late, ms.toInt())
+                            else -> stringResource(R.string.onset_early, (-ms).toInt())
+                        }
+                    }
+                    // Once the round is over, the last hold's numbers matter less than the whole round:
+                    // show its summary and a word that invites another round
+                    val roundOver = !isPlaying && !isHolding && sessionHolds > 0
+                    val average = if (sessionHolds > 0) (sessionAccuracy / sessionHolds * 100).roundToInt() else 0
+                    Text(
+                        text = when {
+                            roundOver -> stringResource(R.string.session_summary, sessionHolds, average)
+                            result != null -> stringResource(
+                                R.string.lesson_result, result.heldMs / 1000.0, (result.ratio * 100).roundToInt()
+                            ) + (onsetText?.let { "  ·  $it" } ?: "")
+                            demoMode -> stringResource(R.string.hint_demo)
+                            currentLesson != null -> stringResource(R.string.hint_lesson)
+                            else -> stringResource(R.string.hint_free_play)
+                        },
+                        fontSize = if (roundOver) 16.sp else 14.sp,
+                        maxLines = 1,
+                        color = when {
+                            roundOver -> MaterialTheme.colorScheme.primary
+                            result != null -> scoreColor(result.ratio)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    val tip = timingTip(history)
+                    Text(
+                        text = when {
+                            roundOver -> stringResource(
+                                if (average >= 85) R.string.session_great
+                                else if (average >= 60) R.string.session_good
+                                else R.string.session_try
+                            )
+                            else -> tip?.let { stringResource(it) } ?: ""
+                        },
+                        fontSize = if (roundOver) 14.sp else 12.sp,
+                        maxLines = 1,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (landscape) {
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) { controls() }
+                    Spacer(Modifier.width(12.dp))
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        pad()
+                        Spacer(Modifier.weight(1f))
+                        graph()
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Top,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (compact) {
+                        Column(
+                            Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) { controls() }
+                    } else controls()
+                    Spacer(modifier = Modifier.weight(1f))
+                    pad()
+                    Spacer(modifier = Modifier.weight(1f))
+                    graph()
+                }
             }
         }
 
@@ -1950,6 +2277,7 @@ fun RhythmPlayScreen(
         if (celebrateStars > 0) {
             StarCelebration(stars = celebrateStars, onDone = { celebrateStars = 0 })
         }
+    }
     }
 }
 
@@ -1994,7 +2322,9 @@ private fun TransportRow(
     onPlus: () -> Unit,
     onNextMark: () -> Unit,
     autoStopSec: Int,
-    onAutoStop: (Int) -> Unit
+    onAutoStop: (Int) -> Unit,
+    backgroundPlay: Boolean,
+    onBackgroundPlay: (Boolean) -> Unit
 ) {
     // Rewind/forward icons follow the slider direction, which flips in RTL
     val mirror = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
@@ -2005,11 +2335,11 @@ private fun TransportRow(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onPrevMark) {
+        IconButton(onClick = withTap(onPrevMark)) {
             Icon(Icons.Filled.FastRewind, stringResource(R.string.cd_tempo_prev), tint = tint,
                 modifier = Modifier.graphicsLayer { scaleX = mirror })
         }
-        IconButton(onClick = onMinus) {
+        IconButton(onClick = withTap(onMinus)) {
             Icon(Icons.Filled.Remove, stringResource(R.string.cd_tempo_minus), tint = tint)
         }
         // While stopped, the button breathes at the chosen tempo: an invitation that also shows the
@@ -2025,7 +2355,7 @@ private fun TransportRow(
                     .combinedClickable(
                         onLongClickLabel = stringResource(R.string.auto_stop_short),
                         onLongClick = { menu = true },
-                        onClick = onPlayStop
+                        onClick = withTap(onPlayStop)
                     )
                     .semantics { contentDescription = playLabel },
                 contentAlignment = Alignment.Center
@@ -2042,13 +2372,20 @@ private fun TransportRow(
                     Modifier
                         .width(270.dp)
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                ) { AutoStopSlider(autoStopSec, onAutoStop) }
+                ) {
+                    AutoStopSlider(autoStopSec, onAutoStop)
+                    // Leaving the app doesn't stop it: a notification with Stop, like a timer
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                        Text(stringResource(R.string.bg_play_title), fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = backgroundPlay, onCheckedChange = onBackgroundPlay)
+                    }
+                }
             }
         }
-        IconButton(onClick = onPlus) {
+        IconButton(onClick = withTap(onPlus)) {
             Icon(Icons.Filled.Add, stringResource(R.string.cd_tempo_plus), tint = tint)
         }
-        IconButton(onClick = onNextMark) {
+        IconButton(onClick = withTap(onNextMark)) {
             Icon(Icons.Filled.FastForward, stringResource(R.string.cd_tempo_next), tint = tint,
                 modifier = Modifier.graphicsLayer { scaleX = mirror })
         }
@@ -2098,7 +2435,7 @@ internal fun FadePaceChips(settings: PlaySettings) {
         FadePace.entries.forEach { p ->
             FilterChip(
                 selected = settings.fadePace == p,
-                onClick = { settings.fadePace = p },
+                onClick = withTap { settings.fadePace = p },
                 label = { Text(stringResource(p.nameRes), fontSize = 13.sp) }
             )
         }
@@ -2196,7 +2533,7 @@ private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit) {
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .clickable { open = true }
+                .clickable(onClick = withTap { open = true })
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center
         ) {
@@ -2228,7 +2565,7 @@ private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit) {
                         )
                     },
                     text = { Text(stringResource(nameRes), color = if (demo == demoMode) MaterialTheme.colorScheme.primary else Color.Unspecified) },
-                    onClick = { open = false; onSelect(demo) }
+                    onClick = withTap { open = false; onSelect(demo) }
                 )
             }
         }
@@ -2270,11 +2607,11 @@ private fun RestPicker(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(end = 8.dp)
         )
-        PickerChip(selected == null, stringResource(R.string.rest_equal), onClick = { onSelect(null) }) { color ->
+        PickerChip(selected == null, stringResource(R.string.rest_equal), onClick = withTap { onSelect(null) }) { color ->
             Text("=", color = color, fontSize = 22.sp)
         }
         NoteLength.entries.filter { timeSignature.fits(it) }.forEach { note ->
-            PickerChip(note == selected, stringResource(R.string.rest_of, stringResource(note.nameRes)), onClick = { onSelect(note) }) { color ->
+            PickerChip(note == selected, stringResource(R.string.rest_of, stringResource(note.nameRes)), onClick = withTap { onSelect(note) }) { color ->
                 RestGlyph(note, color, height = 26.dp)
             }
         }
@@ -2297,7 +2634,7 @@ private fun PickerChip(isSelected: Boolean, name: String, onClick: () -> Unit, c
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Ink.copy(alpha = 0.15f),
                 shape = CircleShape
             )
-            .clickable(onClick = onClick)
+            .clickable(onClick = withTap(onClick))
             .semantics { contentDescription = name },
         contentAlignment = Alignment.Center
     ) {
@@ -2324,7 +2661,7 @@ private fun RestChip(selected: NoteLength?, open: Boolean, onClick: () -> Unit) 
                 color = if (open) MaterialTheme.colorScheme.primary else RestGray.copy(alpha = 0.6f),
                 shape = CircleShape
             )
-            .clickable(onClick = onClick)
+            .clickable(onClick = withTap(onClick))
             .semantics { contentDescription = name },
         contentAlignment = Alignment.Center
     ) {
@@ -2364,7 +2701,7 @@ private fun NoteValuePicker(selected: NoteLength, timeSignature: TimeSignature, 
                         color = if (isSelected) MaterialTheme.colorScheme.primary else Ink.copy(alpha = 0.15f),
                         shape = CircleShape
                     )
-                    .clickable { onSelect(note) }
+                    .clickable(onClick = withTap { onSelect(note) })
                     .semantics { contentDescription = name },
                 contentAlignment = Alignment.Center
             ) {
@@ -2518,7 +2855,7 @@ private fun CueToggle(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .combinedClickable(onLongClickLabel = more, onLongClick = { open = true }, onClick = onToggle)
+                .combinedClickable(onLongClickLabel = more, onLongClick = withTap { open = true }, onClick = withTap(onToggle))
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center
         ) { icon() }
@@ -2568,7 +2905,7 @@ private fun CycleChip(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .border(1.dp, Ink.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
-                .combinedClickable(onLongClickLabel = more, onLongClick = { open = true }, onClick = onNext)
+                .combinedClickable(onLongClickLabel = more, onLongClick = withTap { open = true }, onClick = withTap(onNext))
                 .semantics { contentDescription = "$label: $text" }
                 .padding(horizontal = 9.dp, vertical = 4.dp)
         )
@@ -2587,7 +2924,7 @@ private fun MenuSwitch(text: String, checked: Boolean, icon: androidx.compose.ui
         },
         text = { Text(text, color = if (checked) MaterialTheme.colorScheme.primary else Color.Unspecified) },
         trailingIcon = { Switch(checked = checked, onCheckedChange = null) },
-        onClick = { onChange(!checked) }
+        onClick = withTap { onChange(!checked) }
     )
 }
 
@@ -2610,7 +2947,7 @@ private fun ScalePicker(
         Scale.entries.forEach { sc ->
             DropdownMenuItem(
                 text = { Text(stringResource(sc.nameRes), color = if (sc == selected) MaterialTheme.colorScheme.primary else Color.Unspecified) },
-                onClick = { close(); onSelect(sc) }
+                onClick = withTap { close(); onSelect(sc) }
             )
         }
         MenuSwitch(stringResource(R.string.scale_auto), auto, Icons.Filled.Shuffle, onAuto)
@@ -2638,7 +2975,7 @@ private fun StartNotePicker(
         names.take(count).forEachIndexed { i, name ->
             DropdownMenuItem(
                 text = { Text(name, fontSize = 18.sp, color = if (i == selected) MaterialTheme.colorScheme.primary else Color.Unspecified) },
-                onClick = { close(); onSelect(i) }
+                onClick = withTap { close(); onSelect(i) }
             )
         }
         MenuSwitch(stringResource(R.string.note_auto), auto, Icons.Filled.Shuffle, onAuto)
@@ -2679,7 +3016,7 @@ private fun OctaveStepper(
                 contentDescription = stringResource(R.string.octave_down),
                 tint = if (canDown) MaterialTheme.colorScheme.onSurface else off,
                 modifier = Modifier
-                    .clickable(enabled = canDown, onClick = onDown)
+                    .clickable(enabled = canDown, onClick = withTap(onDown))
                     .padding(horizontal = 4.dp, vertical = 2.dp)
                     .size(20.dp)
             )
@@ -2688,14 +3025,14 @@ private fun OctaveStepper(
                 fontSize = 14.sp,
                 maxLines = 1,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.combinedClickable(onLongClickLabel = more, onLongClick = { open = true }, onClick = { open = true })
+                modifier = Modifier.combinedClickable(onLongClickLabel = more, onLongClick = withTap { open = true }, onClick = withTap { open = true })
             )
             Icon(
                 Icons.Filled.KeyboardArrowUp,
                 contentDescription = stringResource(R.string.octave_up),
                 tint = if (canUp) MaterialTheme.colorScheme.onSurface else off,
                 modifier = Modifier
-                    .clickable(enabled = canUp, onClick = onUp)
+                    .clickable(enabled = canUp, onClick = withTap(onUp))
                     .padding(horizontal = 4.dp, vertical = 2.dp)
                     .size(20.dp)
             )
@@ -2720,7 +3057,7 @@ private fun TimeSignaturePicker(selected: TimeSignature, onSelect: (TimeSignatur
             TimeSignature.entries.forEach { ts ->
                 DropdownMenuItem(
                     text = { Text(ts.label, fontSize = 18.sp, color = if (ts == selected) MaterialTheme.colorScheme.primary else Color.Unspecified) },
-                    onClick = { close(); onSelect(ts) }
+                    onClick = withTap { close(); onSelect(ts) }
                 )
             }
         }
@@ -2766,7 +3103,7 @@ private fun TempoDot(bpm: Int, open: Boolean, onClick: () -> Unit) {
             .clip(CircleShape)
             .background(if (open) StarGold else StarGold.copy(alpha = 0.22f))
             .border(1.5.dp, StarGold, CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(onClick = withTap(onClick))
             .semantics { contentDescription = "$desc, $bpm" },
         contentAlignment = Alignment.Center
     ) {
