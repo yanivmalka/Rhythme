@@ -1322,47 +1322,53 @@ fun RhythmPlayScreen(
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val lockButton: @Composable () -> Unit = {
+                        // The lock: shut, the scale, note and octave stay as they are; open, they change by
+                        // themselves every few rounds (the ones that were on before the lock, or the scale)
+                        val autoOn = settings.scaleAuto || settings.noteAuto || settings.octaveAuto
+                        val lockDesc = stringResource(if (autoOn) R.string.cd_lock_auto else R.string.cd_unlock_auto)
+                        Box(
+                            Modifier
+                                .padding(start = 4.dp)
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(if (autoOn) StarGold.copy(alpha = 0.2f) else Color.Transparent)
+                                .clickable(onClick = withTap {
+                                    if (autoOn) {
+                                        settings.savedAuto = listOf(settings.scaleAuto, settings.noteAuto, settings.octaveAuto)
+                                        settings.scaleAuto = false
+                                        settings.noteAuto = false
+                                        settings.octaveAuto = false
+                                    } else {
+                                        val saved = settings.savedAuto
+                                        if (saved.any { it }) {
+                                            settings.scaleAuto = saved[0]
+                                            settings.noteAuto = saved[1]
+                                            settings.octaveAuto = saved[2]
+                                        } else settings.scaleAuto = true
+                                    }
+                                })
+                                .semantics { contentDescription = lockDesc },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (autoOn) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = if (autoOn) StarGold else Ink.copy(alpha = 0.55f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    // The lock sits on the scale chip's right, whichever way the screen reads
+                    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                    if (rtl) lockButton()
                     ScalePicker(
                         settings.scale, settings.scaleAuto, settings.harmonicMoves,
                         onSelect = { settings.scale = it; restartFromTop() },
                         onAuto = { settings.scaleAuto = it },
                         onHarmonic = { settings.harmonicMoves = it }
                     )
-                    // The lock: shut, the scale, note and octave stay as they are; open, they change by
-                    // themselves every few rounds (the ones that were on before the lock, or the scale)
-                    val autoOn = settings.scaleAuto || settings.noteAuto || settings.octaveAuto
-                    val lockDesc = stringResource(if (autoOn) R.string.cd_lock_auto else R.string.cd_unlock_auto)
-                    Box(
-                        Modifier
-                            .padding(start = 4.dp)
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(if (autoOn) StarGold.copy(alpha = 0.2f) else Color.Transparent)
-                            .clickable(onClick = withTap {
-                                if (autoOn) {
-                                    settings.savedAuto = listOf(settings.scaleAuto, settings.noteAuto, settings.octaveAuto)
-                                    settings.scaleAuto = false
-                                    settings.noteAuto = false
-                                    settings.octaveAuto = false
-                                } else {
-                                    val saved = settings.savedAuto
-                                    if (saved.any { it }) {
-                                        settings.scaleAuto = saved[0]
-                                        settings.noteAuto = saved[1]
-                                        settings.octaveAuto = saved[2]
-                                    } else settings.scaleAuto = true
-                                }
-                            })
-                            .semantics { contentDescription = lockDesc },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            if (autoOn) Icons.Filled.LockOpen else Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = if (autoOn) StarGold else Ink.copy(alpha = 0.55f),
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
+                    if (!rtl) lockButton()
                     StartNotePicker(
                         pitchIndex, settings.noteAuto, settings.harmonicMoves,
                         onSelect = { pitchIndex = it; restartFromTop() },

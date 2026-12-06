@@ -41,7 +41,7 @@ enum class Instrument(
     GUITAR(R.string.instrument_guitar, floatArrayOf(1f, 0.55f, 0.4f, 0.2f, 0.12f, 0.06f), Envelope.PLUCK, "guitar"),
     VIOLIN(R.string.instrument_violin, floatArrayOf(1f, 0.5f, 0.33f, 0.25f, 0.2f, 0.17f, 0.14f, 0.12f), Envelope.BOWED, "violin"),
     CLARINET(R.string.instrument_clarinet, floatArrayOf(1f, 0f, 0.45f, 0f, 0.25f, 0f, 0.12f), Envelope.SUSTAIN, "clarinet"),
-    DRUM(R.string.instrument_drum, floatArrayOf(1f, 0.25f), Envelope.DRUM, "drum"),
+    DRUM(R.string.instrument_drum, floatArrayOf(1f, 0.5f, 0.2f), Envelope.DRUM), // a tuned tom-tom (the recording was too muffled)
     ORGAN(R.string.instrument_organ, floatArrayOf(1f, 0.5f, 0.33f, 0.25f)),
     PURE(R.string.instrument_pure, floatArrayOf(1f)),
     RETRO(R.string.instrument_retro, floatArrayOf(1f, 0f, 1 / 3f, 0f, 1 / 5f, 0f, 1 / 7f, 0f, 1 / 9f));
@@ -380,10 +380,12 @@ class AudioManager {
                     }
                     Envelope.PLUCK -> wave *= 0.08 + 0.92 * exp(-t * 5)
                     Envelope.DRUM -> {
-                        noise = noise * 1103515245 + 12345 // cheap white noise for the stick's attack
+                        // A tom-tom: a sharp stick click, then a round tone tuned to the note whose
+                        // pitch falls from above as the skin settles, ringing out in about half a second
+                        noise = noise * 1103515245 + 12345
                         val hiss = (noise shr 16 and 0x7fff) / 16384.0 - 1.0
-                        wave = wave * exp(-t * 13) + hiss * 0.55 * exp(-t * 55)
-                        bend = 0.5 + 0.5 * exp(-t * 30) // the drum's pitch drops right after the hit
+                        wave = wave * 1.25 * exp(-t * 7) + hiss * 0.5 * exp(-t * 180)
+                        bend = 1.0 + 0.6 * exp(-t * 28)
                     }
                 }
                 }
@@ -418,8 +420,8 @@ class AudioManager {
                             Envelope.DRUM -> {
                                 noise2 = noise2 * 1103515245 + 12345
                                 val hiss = (noise2 shr 16 and 0x7fff) / 16384.0 - 1.0
-                                wave2 = wave2 * exp(-t2 * 13) + hiss * 0.55 * exp(-t2 * 55)
-                                bend2 = 0.5 + 0.5 * exp(-t2 * 30)
+                                wave2 = wave2 * 1.25 * exp(-t2 * 7) + hiss * 0.5 * exp(-t2 * 180)
+                                bend2 = 1.0 + 0.6 * exp(-t2 * 28)
                             }
                         }
                     }
