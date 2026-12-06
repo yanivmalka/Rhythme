@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.core.content.ContextCompat
 import android.os.Build
 import android.content.pm.PackageManager
@@ -156,8 +157,13 @@ internal fun withTap(f: () -> Unit): () -> Unit {
     return { tap(); f() }
 }
 
-internal const val DEFAULT_FAST_LIGHT_MS = 350
-internal const val MAX_FAST_LIGHT_MS = 800
+/** Notes shorter than this don't fill the pad (too quick to follow): each one is a color change instead. */
+internal const val FAST_LIGHT_MS = 350L
+/**
+ * Notes or rests shorter than this can't be told apart by the eye (press and pause blur into one
+ * flicker): then the light doesn't flash at all, it stays a steady glow.
+ */
+internal const val LIGHT_BLUR_MS = 150L
 
 private const val GOOD_WINDOW = 0.13f      // +/-13% of target = the 80% accuracy bar in ProgressManager
 private const val ONSET_TOLERANCE = 0.2f   // press within 20% of a beat counts as "on the beat"
@@ -330,9 +336,6 @@ class PlaySettings(private val prefs: SharedPreferences) {
     var scaleAuto: Boolean get() = scaleAutoState.value; set(v) { scaleAutoState.value = v; prefs.edit().putBoolean("scale_auto", v).apply() }
     /** How bright the pad's light gets, 10..100 percent. */
     var lightLevel: Int get() = lightLevelState.intValue; set(v) { lightLevelState.intValue = v; prefs.edit().putInt("light_level", v).apply() }
-    private val fastLightState = mutableIntStateOf(prefs.getInt("fast_light_ms", DEFAULT_FAST_LIGHT_MS).coerceIn(0, MAX_FAST_LIGHT_MS))
-    /** Notes shorter than this (ms) don't fill the pad, too quick to follow: each one flashes a color instead (0 = never). */
-    var fastLightMs: Int get() = fastLightState.intValue; set(v) { fastLightState.intValue = v.coerceIn(0, MAX_FAST_LIGHT_MS); prefs.edit().putInt("fast_light_ms", fastLightState.intValue).apply() }
     private val themeModeState = mutableStateOf(ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme_mode", null) } ?: ThemeMode.SYSTEM)
     /** Dark (a dim room), light (daylight) or as the phone is set. */
     var themeMode: ThemeMode get() = themeModeState.value; set(v) { themeModeState.value = v; prefs.edit().putString("theme_mode", v.name).apply() }
@@ -1042,7 +1045,8 @@ fun RhythmPlayScreen(
                             if (guideNoteSerial == myNote) audioManager.stopTone() // a newer note isn't cut short
                         }
                     }
-                    if (lightOn()) scope.launch {
+                    // No flash when note and rest are too quick to tell apart: it would only flicker
+                    if (lightOn() && noteMs >= LIGHT_BLUR_MS && g.restMs >= LIGHT_BLUR_MS) scope.launch {
                         flash.snapTo(1f)
                         // A quick note: a shorter flash, so one doesn't run into the next
                         flash.animateTo(0f, animationSpec = tween(durationMillis = minOf(350L, noteMs * 6 / 10).coerceAtLeast(60L).toInt()))
@@ -1210,18 +1214,6 @@ fun RhythmPlayScreen(
                         onToggle = { lightEnabled = !lightEnabled },
                         menu = {
                             LevelSlider(stringResource(R.string.light_level, settings.lightLevel), settings.lightLevel, min = 10) { settings.lightLevel = it }
-                            // Drag: from which note length the pad flashes a color per note instead of filling
-                            Text(
-                                if (settings.fastLightMs == 0) stringResource(R.string.fast_light_never)
-                                else stringResource(R.string.fast_light_title, settings.fastLightMs),
-                                fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp)
-                            )
-                            Slider(
-                                value = settings.fastLightMs.toFloat(),
-                                onValueChange = { settings.fastLightMs = ((it / 50f).roundToInt() * 50) },
-                                valueRange = 0f..MAX_FAST_LIGHT_MS.toFloat(),
-                                steps = MAX_FAST_LIGHT_MS / 50 - 1
-                            )
                             FadeSwitches(settings, Aid.LIGHT)
                         }
                     ) {
@@ -1330,47 +1322,53 @@ fun RhythmPlayScreen(
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val lockButton: @Composable () -> Unit = {
+                        // The lock: shut, the scale, note and octave stay as they are; open, they change by
+                        // themselves every few rounds (the ones that were on before the lock, or the scale)
+                        val autoOn = settings.scaleAuto || settings.noteAuto || settings.octaveAuto
+                        val lockDesc = stringResource(if (autoOn) R.string.cd_lock_auto else R.string.cd_unlock_auto)
+                        Box(
+                            Modifier
+                                .padding(start = 4.dp)
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(if (autoOn) StarGold.copy(alpha = 0.2f) else Color.Transparent)
+                                .clickable(onClick = withTap {
+                                    if (autoOn) {
+                                        settings.savedAuto = listOf(settings.scaleAuto, settings.noteAuto, settings.octaveAuto)
+                                        settings.scaleAuto = false
+                                        settings.noteAuto = false
+                                        settings.octaveAuto = false
+                                    } else {
+                                        val saved = settings.savedAuto
+                                        if (saved.any { it }) {
+                                            settings.scaleAuto = saved[0]
+                                            settings.noteAuto = saved[1]
+                                            settings.octaveAuto = saved[2]
+                                        } else settings.scaleAuto = true
+                                    }
+                                })
+                                .semantics { contentDescription = lockDesc },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (autoOn) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = if (autoOn) StarGold else Ink.copy(alpha = 0.55f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    // The lock sits on the scale chip's right, whichever way the screen reads
+                    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                    if (rtl) lockButton()
                     ScalePicker(
                         settings.scale, settings.scaleAuto, settings.harmonicMoves,
                         onSelect = { settings.scale = it; restartFromTop() },
                         onAuto = { settings.scaleAuto = it },
                         onHarmonic = { settings.harmonicMoves = it }
                     )
-                    // The lock: shut, the scale, note and octave stay as they are; open, they change by
-                    // themselves every few rounds (the ones that were on before the lock, or the scale)
-                    val autoOn = settings.scaleAuto || settings.noteAuto || settings.octaveAuto
-                    val lockDesc = stringResource(if (autoOn) R.string.cd_lock_auto else R.string.cd_unlock_auto)
-                    Box(
-                        Modifier
-                            .padding(start = 4.dp)
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(if (autoOn) StarGold.copy(alpha = 0.2f) else Color.Transparent)
-                            .clickable(onClick = withTap {
-                                if (autoOn) {
-                                    settings.savedAuto = listOf(settings.scaleAuto, settings.noteAuto, settings.octaveAuto)
-                                    settings.scaleAuto = false
-                                    settings.noteAuto = false
-                                    settings.octaveAuto = false
-                                } else {
-                                    val saved = settings.savedAuto
-                                    if (saved.any { it }) {
-                                        settings.scaleAuto = saved[0]
-                                        settings.noteAuto = saved[1]
-                                        settings.octaveAuto = saved[2]
-                                    } else settings.scaleAuto = true
-                                }
-                            })
-                            .semantics { contentDescription = lockDesc },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            if (autoOn) Icons.Filled.LockOpen else Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = if (autoOn) StarGold else Ink.copy(alpha = 0.55f),
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
+                    if (!rtl) lockButton()
                     StartNotePicker(
                         pitchIndex, settings.noteAuto, settings.harmonicMoves,
                         onSelect = { pitchIndex = it; restartFromTop() },
@@ -1472,7 +1470,19 @@ fun RhythmPlayScreen(
                             .height(34.dp)
                             .background(Ink.copy(alpha = 0.4f))
                     )
-                    RestChip(selected = restChoice, open = restOpen, onClick = withTap { restOpen = !restOpen })
+                    RestChip(
+                        selected = restChoice, open = restOpen, onClick = withTap { restOpen = !restOpen },
+                        // Drag sideways on it: the rest (the silence between notes) gets longer or shorter,
+                        // with the music waiting meanwhile, as on the pad's joystick
+                        onDragStart = { beginAdjust() },
+                        onDragStep = { dir ->
+                            val options = listOf<NoteLength?>(null) + NoteLength.entries.filter { timeSignature.fits(it) }
+                            val i = options.indexOf(restChoice).coerceAtLeast(0)
+                            options.getOrNull(i + dir)?.let { if (it != restChoice) { restChoice = it; adjustMoved() } }
+                        },
+                        onDragEnd = { adjustDone() },
+                        sign = sliderSign
+                    )
                 }
                 if (restOpen) {
                     RestPicker(
@@ -1894,7 +1904,10 @@ fun RhythmPlayScreen(
                             .clip(CircleShape)
                             .background(PadBlue)
                             .drawBehind {
-                                if (lightOn() && isHolding && lightStage < 2 && targetMs < settings.fastLightMs) {
+                                if (lightOn() && isHolding && lightStage < 2 && (targetMs < LIGHT_BLUR_MS || restMs < LIGHT_BLUR_MS)) {
+                                    // Too quick for the eye to tell note from rest: a steady glow, no flicker
+                                    drawRect(lerp(PadBlue, FillBlue, 0.45f * lightLevel))
+                                } else if (lightOn() && isHolding && lightStage < 2 && targetMs < FAST_LIGHT_MS) {
                                     // A quick note: no fill to follow, the whole pad changes color at each
                                     // note (two shades in turn) and glows brightest right at its start
                                     val p = (now() - startTime).toFloat() / targetMs
@@ -2647,11 +2660,33 @@ private fun PickerChip(isSelected: Boolean, name: String, onClick: () -> Unit, c
  * rest chosen. A tap opens the row of rests under it.
  */
 @Composable
-private fun RestChip(selected: NoteLength?, open: Boolean, onClick: () -> Unit) {
+private fun RestChip(
+    selected: NoteLength?, open: Boolean, onClick: () -> Unit,
+    onDragStart: () -> Unit = {}, onDragStep: (Int) -> Unit = {}, onDragEnd: () -> Unit = {}, sign: Float = 1f
+) {
     val name = stringResource(R.string.rest_label)
+    val tap = LocalTap.current
     Box(
         modifier = Modifier
             .size(42.dp)
+            .pointerInput(sign) {
+                val stepPx = 34.dp.toPx()
+                var acc = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { acc = 0f; onDragStart() },
+                    onDragEnd = { onDragEnd() },
+                    onDragCancel = { onDragEnd() }
+                ) { change, dx ->
+                    change.consume()
+                    acc += dx * sign
+                    while (kotlin.math.abs(acc) >= stepPx) {
+                        val dir = if (acc > 0) 1 else -1
+                        acc -= dir * stepPx
+                        tap()
+                        onDragStep(dir)
+                    }
+                }
+            }
             .background(
                 if (open) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else RestGray.copy(alpha = 0.15f),
                 CircleShape
