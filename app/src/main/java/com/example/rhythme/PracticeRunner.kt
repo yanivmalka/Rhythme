@@ -28,7 +28,7 @@ import kotlin.random.Random
 // and then, standing about, a neutral one (stretch, look around).
 //
 // Auto mode: when the player only listens (no press for a few seconds while the music plays) he
-// turns another color, a gold rope swings around him, and he plays by himself: a right jump onto
+// turns another color, with a small still "play" badge over his head, and he plays by himself: a right jump onto
 // every note, in time. Nothing is marked on the graph, it is only a show. Optionally a second
 // little man joins him then. The mate plays apart, on the older waves: he has his own "now" line,
 // dashed, toward the left of the graph, and jumps there on each wave as it passes, a few seconds
@@ -590,15 +590,21 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         }
     }
 
-    /** Auto mode's sign, as in the two-player game: a rope swings around him while he plays by himself. */
+    /**
+     * Auto mode's sign: a small still badge over his head (a "play" triangle in a circle). It
+     * doesn't move, so the eye isn't pulled to it; his color already tells him apart.
+     */
+    @Suppress("UNUSED_PARAMETER")
     private fun DrawScope.drawAutoRope(foot: Offset, h: Float, now: Long, color: Color) {
-        val c = foot + Offset(0f, -h * 0.5f)
-        val rx = h * 0.62f
-        val ry = h * 0.8f
-        drawArc(
-            color, (now % 600L) / 600f * 360f, 250f, useCenter = false,
-            topLeft = c - Offset(rx, ry), size = Size(2 * rx, 2 * ry),
-            style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round)
-        )
+        val c = foot + Offset(0f, -h * 1.32f)
+        val r = h * 0.2f
+        drawCircle(color, r, c)
+        val tri = Path().apply {
+            moveTo(c.x - r * 0.35f, c.y - r * 0.5f)
+            lineTo(c.x + r * 0.55f, c.y)
+            lineTo(c.x - r * 0.35f, c.y + r * 0.5f)
+            close()
+        }
+        drawPath(tri, Color.White)
     }
 }

@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Playing into the microphone instead of pressing (only when the player turns it on) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Playing on in the background (if the player chooses), with a notification to stop it -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
