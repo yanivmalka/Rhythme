@@ -78,7 +78,7 @@ import kotlinx.coroutines.delay
 private val NOTE_NAMES = arrayOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
 
 /** Semitones above C for each entry of [PITCHES_HZ] (C D E F G A B C). */
-private val PITCH_SEMITONES = intArrayOf(0, 2, 4, 5, 7, 9, 11, 12)
+internal val PITCH_SEMITONES = intArrayOf(0, 2, 4, 5, 7, 9, 11, 12)
 
 private val KeyWhite = Color(0xFFF3EEE3)
 private val KeyBlack = Color(0xFF10141C)
@@ -401,6 +401,7 @@ internal fun ScaleDiagramCard(
     note: LiveNote?,
     guitar: Boolean,
     modifier: Modifier = Modifier,
+    staff: Boolean = false,
     sizeScale: Float = 1f,
     onResize: ((Float) -> Unit)? = null
 ) {
@@ -409,7 +410,9 @@ internal fun ScaleDiagramCard(
     val names = sizeScale >= 1.8f
     Column(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         Box(Modifier.fillMaxWidth()) {
-            if (guitar) {
+            if (staff) { // an instrument with no picture of its own: the notes on a staff
+                StaffDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale))
+            } else if (guitar) {
                 GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale))
             } else {
                 PianoDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp * sizeScale))
@@ -532,6 +535,7 @@ internal fun ScaleDiagramDialog(
     audio: AudioManager?,
     guitar: Boolean = false,
     onGuitarChange: (Boolean) -> Unit = {},
+    staff: Boolean = false,
     baseHz: Double = PITCHES_HZ[pitchIndex.coerceIn(PITCHES_HZ.indices)],
     octave: Int? = null,
     octaveShift: Int = 0,
@@ -603,13 +607,19 @@ internal fun ScaleDiagramDialog(
                         color = if (live) Gold else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     val figure = if (live) liveNote?.figure ?: emptyList() else emptyList()
-                    if (live) liveNote?.technique?.let { TechniqueTag(it) }
-                    // One instrument at a time, the same one the small card shows
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !guitar, onClick = withTap { onGuitarChange(false) }, label = { Text(stringResource(R.string.sd_piano)) })
-                        FilterChip(selected = guitar, onClick = withTap { onGuitarChange(true) }, label = { Text(stringResource(R.string.sd_guitar)) })
+                    // One picture at a time, the same one the small card shows; the technique playing
+                    // now sits at the end of this row, so it never pushes the diagram down
+                    var onStaff by remember(staff) { mutableStateOf(staff) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        FilterChip(selected = !guitar && !onStaff, onClick = withTap { onStaff = false; onGuitarChange(false) }, label = { Text(stringResource(R.string.sd_piano)) })
+                        FilterChip(selected = guitar && !onStaff, onClick = withTap { onStaff = false; onGuitarChange(true) }, label = { Text(stringResource(R.string.sd_guitar)) })
+                        FilterChip(selected = onStaff, onClick = withTap { onStaff = true }, label = { Text(stringResource(R.string.sd_staff)) })
+                        Spacer(Modifier.weight(1f))
+                        if (live) liveNote?.technique?.let { TechniqueTag(it) }
                     }
-                    if (guitar) {
+                    if (onStaff) {
+                        StaffDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 200.dp else 170.dp))
+                    } else if (guitar) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = names, onClick = withTap { names = true }, label = { Text(stringResource(R.string.sd_names)) })
                             FilterChip(selected = !names, onClick = withTap { names = false }, label = { Text(stringResource(R.string.sd_fingers)) })

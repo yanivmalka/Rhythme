@@ -352,4 +352,5 @@
     <string name="mic_pitch_ok">♪ בדיוק על התו</string>
     <string name="mic_pitch_high">♪ גבוה ב-%1$d סנט</string>
     <string name="mic_pitch_low">♪ נמוך ב-%1$d סנט</string>
+    <string name="sd_staff">חמשה</string>
 </resources>

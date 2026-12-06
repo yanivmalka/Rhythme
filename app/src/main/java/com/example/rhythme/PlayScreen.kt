@@ -1664,6 +1664,7 @@ fun RhythmPlayScreen(
                 if (settings.scale != Scale.NONE && settings.scaleDiagram) {
                     ScaleDiagramCard(
                         settings.scale, pitchIndex, settings.octaveShift, liveNote, guitar = settings.diagramGuitar,
+                        staff = settings.instrument != Instrument.PIANO && settings.instrument != Instrument.GUITAR,
                         sizeScale = settings.diagramScale,
                         onResize = { settings.diagramScale = it }
                     )
@@ -1673,6 +1674,7 @@ fun RhythmPlayScreen(
                         settings.scale, pitchIndex, if (soundEnabled) audioManager else null,
                         guitar = settings.diagramGuitar,
                         onGuitarChange = { showGuitar(it) },
+                        staff = settings.instrument != Instrument.PIANO && settings.instrument != Instrument.GUITAR,
                         baseHz = settings.baseHz,
                         octave = settings.octaveNumber,
                         octaveShift = settings.octaveShift,

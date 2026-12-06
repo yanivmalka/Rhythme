@@ -356,4 +356,5 @@
     <string name="mic_pitch_ok">♪ on the note</string>
     <string name="mic_pitch_high">♪ %1$d cents high</string>
     <string name="mic_pitch_low">♪ %1$d cents low</string>
+    <string name="sd_staff">Staff</string>
 </resources>
