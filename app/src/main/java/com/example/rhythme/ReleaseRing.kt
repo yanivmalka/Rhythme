@@ -91,3 +91,27 @@ fun DrawScope.drawReleaseRing(
         drawCircle(ringColor.copy(alpha = 0.9f * alpha), radius = r, center = c, style = Stroke(width = 3.dp.toPx()))
     }
 }
+
+/**
+ * When to press: between notes, a ring outside the pad closes in at a steady pace onto the pad's
+ * outer ring ([targetRadius]) and touches it when the next note is due, so the wait itself shows
+ * the press coming. Right at that moment (±[nowMs]) it lights up green and pulses: press now.
+ * [untilMs] is the time left to the next note (negative: it is already due), [approachMs] how
+ * long the ring takes to close in.
+ */
+fun DrawScope.drawPressRing(untilMs: Long, approachMs: Long, nowMs: Long, targetRadius: Float, maxGap: Float, alpha: Float) {
+    if (alpha <= 0f || approachMs <= 0L || untilMs > approachMs || untilMs < -nowMs) return
+    val c = center
+    val p = 1f - untilMs.toFloat() / approachMs // 0 when it appears, 1 when the note is due
+    val now = abs(untilMs) <= nowMs
+    if (now) {
+        // Press now: a green ring on the target that pulses outward
+        val f = ((untilMs + nowMs).toFloat() / (2 * nowMs)).coerceIn(0f, 1f) // 1 → 0 across the moment
+        drawCircle(Hit.copy(alpha = 0.55f * alpha), radius = targetRadius, center = c, style = Stroke(width = 10.dp.toPx()))
+        drawCircle(Hit.copy(alpha = 0.8f * f * alpha), radius = targetRadius + maxGap * (1f - f) * 0.6f, center = c, style = Stroke(width = 3.dp.toPx()))
+        return
+    }
+    val r = targetRadius + maxGap * (1f - p.coerceIn(0f, 1f))
+    // Faint at first, clearer as the press comes
+    drawCircle(Color.White.copy(alpha = (0.25f + 0.6f * p) * alpha), radius = r, center = c, style = Stroke(width = 3.dp.toPx()))
+}

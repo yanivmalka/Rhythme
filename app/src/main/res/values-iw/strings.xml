@@ -345,4 +345,11 @@
     <string name="bg_tempo">%1$d BPM · הקש כדי לחזור</string>
     <string name="bg_stop">עצור</string>
     <string name="bg_play_title">להמשיך לנגן ברקע</string>
+    <string name="cd_mic">נגינה למיקרופון</string>
+    <string name="mic_hint">שירה, מחיאת כפיים או כלי נגינה: תחילת הצליל היא לחיצה, וסופו השחרור. עם אוזניות הצלילים של האפליקציה לא נקלטים במיקרופון.</string>
+    <string name="mic_sensitivity">רגישות המיקרופון</string>
+    <string name="mic_pitch_check">לבדוק את גובה התו ששרים או מנגנים</string>
+    <string name="mic_pitch_ok">♪ בדיוק על התו</string>
+    <string name="mic_pitch_high">♪ גבוה ב-%1$d סנט</string>
+    <string name="mic_pitch_low">♪ נמוך ב-%1$d סנט</string>
 </resources>

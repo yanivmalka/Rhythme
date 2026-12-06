@@ -16,6 +16,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.ColumnScope
+import com.example.rhythme.ui.theme.Miss
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.core.content.ContextCompat
 import android.os.Build
@@ -159,6 +162,8 @@ internal fun withTap(f: () -> Unit): () -> Unit {
 
 /** Notes shorter than this don't fill the pad (too quick to follow): each one is a color change instead. */
 internal const val FAST_LIGHT_MS = 350L
+/** A sung note this close to the right one (cents, any octave) is on it: forgiving, for beginners. */
+internal const val PITCH_OK_CENTS = 50
 /**
  * Notes or rests shorter than this can't be told apart by the eye (press and pause blur into one
  * flicker): then the light doesn't flash at all, it stays a steady glow.
@@ -353,6 +358,15 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private val backgroundPlayState = mutableStateOf(prefs.getBoolean("background_play", false))
     /** Leaving the app doesn't stop the practice: it plays on, with a notification to stop it. */
     var backgroundPlay: Boolean get() = backgroundPlayState.value; set(v) { backgroundPlayState.value = v; prefs.edit().putBoolean("background_play", v).apply() }
+    private val micState = mutableStateOf(prefs.getBoolean("mic_input", false))
+    /** Play into the microphone (sing, clap, an instrument) instead of pressing the pad. */
+    var micInput: Boolean get() = micState.value; set(v) { micState.value = v; prefs.edit().putBoolean("mic_input", v).apply() }
+    private val micSensState = mutableIntStateOf(prefs.getInt("mic_sensitivity", 14).coerceIn(6, 30))
+    /** How much louder than the room's quiet a sound must be to count (dB): lower = more sensitive. */
+    var micSensitivity: Int get() = micSensState.intValue; set(v) { micSensState.intValue = v.coerceIn(6, 30); prefs.edit().putInt("mic_sensitivity", micSensState.intValue).apply() }
+    private val pitchCheckState = mutableStateOf(prefs.getBoolean("pitch_check", true))
+    /** A sung or played note is checked against the note it should be. */
+    var pitchCheck: Boolean get() = pitchCheckState.value; set(v) { pitchCheckState.value = v; prefs.edit().putBoolean("pitch_check", v).apply() }
     private val tpSideState = mutableStateOf(prefs.getBoolean("tp_side_by_side", false))
     /** Two players: side by side (both halves upright) instead of face to face. */
     var tpSideBySide: Boolean get() = tpSideState.value; set(v) { tpSideState.value = v; prefs.edit().putBoolean("tp_side_by_side", v).apply() }
@@ -492,6 +506,9 @@ fun RhythmPlayScreen(
     val anchors = remember { mutableStateListOf<GuideAnchor>() }
     val presses = remember { mutableStateListOf<PressMark>() }
     var guideRunning by remember { mutableStateOf(false) } // the guide is moving: true while playing
+    val micRef = remember { arrayOfNulls<MicInput>(1) }
+    var heldHz by remember { mutableStateOf(0.0) } // the note the hold should be (checked against a sung one)
+    var lastPitchCents by remember { mutableStateOf<Int?>(null) } // how far the last sung/played note was off
     var guideNoteSerial by remember { mutableIntStateOf(0) } // which guide note is sounding (so an old one's end can't cut a new one)
     val flash = remember { Animatable(0f) } // demo mode: the pad flashes where a note starts
     val touchFlash = remember { Animatable(0f) } // demo mode: the pad's rim lights up at the player's own press
@@ -589,6 +606,13 @@ fun RhythmPlayScreen(
 
     // Stop the beat (and its vibrations) when the app leaves the screen (unless it plays on in the background)
     val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    var screenOn by remember { mutableStateOf(true) }
+    fun micAllowed() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    var micGranted by remember { mutableStateOf(micAllowed()) }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        micGranted = ok
+        if (!ok) settings.micInput = false
+    }
     DisposableEffect(Unit) {
         BackgroundPlayback.stopper = { stopPlaying() }
         onDispose { BackgroundPlayback.stopper = null }
@@ -599,8 +623,14 @@ fun RhythmPlayScreen(
             when (event) {
                 // Leaving the app while it plays, with "play in the background" on: it plays on,
                 // with a notification to stop it (started now, while the app may still start it)
-                Lifecycle.Event.ON_PAUSE -> if (isPlaying && settings.backgroundPlay) BackgroundPlayback.start(context, playBpm)
-                Lifecycle.Event.ON_RESUME -> if (BackgroundPlayback.active) BackgroundPlayback.stop(context)
+                Lifecycle.Event.ON_PAUSE -> {
+                    screenOn = false // the microphone is let go while away
+                    if (isPlaying && settings.backgroundPlay) BackgroundPlayback.start(context, playBpm)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    screenOn = true
+                    if (BackgroundPlayback.active) BackgroundPlayback.stop(context)
+                }
                 Lifecycle.Event.ON_STOP -> if (!BackgroundPlayback.active) { // everything stops, the graph too
                     isPlaying = false
                     stopAt = 0L
@@ -1119,6 +1149,204 @@ fun RhythmPlayScreen(
         }
     }
 
+    /**
+     * A note starts: from the pad, or from the microphone ([fromMic]: a sound began). Returns
+     * whether this press started the guide (it was stopped).
+     */
+    fun holdBegin(pressedAt: Long, fromMic: Boolean): Boolean {
+        val micPress = fromMic
+        isHolding = true
+        startTime = pressedAt
+        lastInteractionAt = pressedAt
+        panelShown = true
+        // Pressing while stopped starts playing, with this press as beat 1. While
+        // playing, the guide keeps its own time and the press shows against it.
+        val pressStartedGuide = !isPlaying
+        if (pressStartedGuide) startPlaying(pressedAt) else lastActivityAt = pressedAt
+        presses.add(PressMark(pressedAt, null, null))
+        runner.press(pressedAt, guideAt(pressedAt))
+        while (presses.size > 40) presses.removeAt(0)
+        pressSolo = !isPlaying || beatLevel() == 0f || !settings.beatSound // no audible beat
+        pressBarPulse = if (!pressStartedGuide && isPlaying && lastBeatAt > 0 && beatInBar >= 0) {
+            val pulse = timeSignature.pulseMs(playBpm)
+            val ahead = ((pressedAt - lastBeatAt) / pulse).roundToInt() // nearest pulse
+            (beatInBar + ahead) % timeSignature.pulsesPerBar
+        } else 0 // without the beat, a hold starts a bar
+        pressOnsetError = if (pressStartedGuide) 0f else if (isPlaying && lastBeatAt > 0) {
+            val interval = timeSignature.pulseMs(playBpm).toFloat()
+            val phase = ((pressedAt - lastBeatAt) % interval) / interval
+            min(phase, 1f - phase)
+        } else 1f
+        if (demoMode) {
+            // The player's own press, told apart from the guide's cue by every
+            // sense: a bell (not the tone), two light taps (not one firm one),
+            // a gold rim (not the white flash)
+            if (mySoundOn() && !micPress) { // with the microphone the player is the sound
+                audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND))
+                // ...and the held note too, a fifth above the guide's, swelling each cycle
+                audioManager.instrument2 = settings.instrument
+                audioManager.frequency2 = audioManager.frequency * 1.5
+                audioManager.startTone2(0.05f)
+            }
+            // Two light taps, then a steady buzz for the whole press (once the
+            // vibration has faded to "taps only", just the taps)
+            if (vibOn()) {
+                if (fader.stage(Aid.VIBRATION) < 2) hapticManager.touchAndHold() else hapticManager.touch()
+            }
+            if (lightOn()) scope.launch {
+                touchFlash.snapTo(1f)
+                touchFlash.animateTo(0f, animationSpec = tween(durationMillis = 400))
+            }
+        } else {
+            val hz = nextNoteHz() // the scale and its diagram walk on even when the sound has faded
+            if (mySoundOn() && !micPress) { // with the microphone the player is the sound (the app's would be heard back)
+                audioManager.frequency = hz
+                audioManager.startTone(0.05f) // swells from here
+            }
+        }
+        startHoldHaptics(pressedAt)
+        heldHz = audioManager.frequency
+        return pressStartedGuide
+    }
+
+    /** The note ends (finger lifted, or the sound stopped): it is scored. [pitchCents]: how far a sung or played note was off. */
+    fun holdFinish(releaseTime: Long, pressStartedGuide: Boolean, pitchCents: Int?) {
+        val heldMs = releaseTime - startTime
+        isHolding = false
+        audioManager.stopTone()
+        audioManager.stopTone2()
+        hapticManager.endHold()
+        lastInteractionAt = SystemClock.uptimeMillis()
+        lastActivityAt = lastInteractionAt
+        if (heldMs < MIN_HOLD_MS) {
+            if (presses.isNotEmpty()) presses.removeAt(presses.lastIndex)
+            return
+        }
+        // The ring now counts the rest down. While playing it ends where the guide's
+        // next note starts, so it is empty exactly when the next press is due.
+        if (isPlaying) {
+            restStartedAt = releaseTime
+            restEndsAt = guideAt(releaseTime)
+                ?.nextNoteStart(releaseTime + currentRestMs / 4)
+                ?: (releaseTime + currentRestMs)
+        }
+        // Demo mode: a softer, lower version of the press sound marks the release
+        if (demoMode && mySoundOn()) audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND), release = true)
+
+        // The player gets it: let the hint go after a couple of holds
+        holdsSinceHint++
+        if (holdsSinceHint >= HOLDS_TO_HIDE_HINT) hintVisible = false
+
+        val accuracy = progressManager.calculateAccuracy(currentTargetMs, heldMs)
+        // Also how far the press was from where the guide's note started
+        // (nothing to compare with when this press itself started the guide)
+        val onsetMs = if (pressStartedGuide) null else {
+            guideAt(startTime)?.let { startTime - it.nearestNoteStart(startTime) }
+        }
+        val result = HoldResult(heldMs, currentTargetMs, accuracy, onsetMs)
+        if (presses.isNotEmpty()) {
+            presses[presses.lastIndex] = PressMark(startTime, releaseTime, result.ratio)
+        }
+        lastResult = result
+        val inBand = releaseCoach.onRelease(result.ratio)
+        releaseHit = inBand
+        scope.launch {
+            releaseFlash.snapTo(1f)
+            releaseFlash.animateTo(0f, animationSpec = tween(durationMillis = 450))
+        }
+        goodRun = if (inBand) goodRun + 1 else 0
+        runner.release(releaseTime, result.ratio, inBand, goodRun)
+        sessionHolds++
+        sessionAccuracy += accuracy
+        history.add(result)
+        if (history.size > HISTORY_SIZE) history.removeAt(0)
+
+        // Optional: on the beat and the right length, fade the click so they carry the rhythm
+        // Optional: on the beat and the right length, the chosen aids fade so the
+        // player carries the rhythm; losing it brings them back for a while
+        if (isPlaying) {
+            val good = accuracy >= 0.8f && pressOnsetError <= ONSET_TOLERANCE
+            val fading = settings.fadingAids
+            if (fading.isNotEmpty()) fader.onHold(good, fading, settings.fadeAuto, settings.fadePace)
+            musicLevel.onHold(good) // the melody opens up as the rhythm settles
+        }
+
+        if (lesson == null) {
+            val good = accuracy >= 0.8f && (onsetMs == null || abs(onsetMs) <= ONSET_OK_MS * 2)
+            if (good) {
+                freeStreak++
+                settings.freeStars = settings.freeStars + 1
+                if (freeStreak == fibonacciMilestone(freeLevel)) {
+                    freeLevel++
+                    bonusStars = freeStreak
+                    bonusLevel = freeLevel
+                    settings.freeStars = settings.freeStars + freeStreak
+                    // The excitement grows with every milestone: a longer, quicker run of
+                    // notes, then the buzz, then more stars flying out
+                    if (soundEnabled) {
+                        val count = (2 + freeLevel).coerceAtMost(9)
+                        audioManager.playChime(
+                            DoubleArray(count) { Scale.MAJOR.hz(523.25, it) },
+                            gapMs = (110 - freeLevel * 8).coerceAtLeast(55),
+                            level = (0.18 + 0.02 * freeLevel).coerceAtMost(0.3)
+                        )
+                    }
+                    if (vibrationEnabled && freeLevel >= 3) hapticManager.celebrate()
+                    scope.launch {
+                        bonusBurst.snapTo(0f)
+                        bonusBurst.animateTo(1f, animationSpec = tween(durationMillis = 900 + 120 * freeLevel.coerceAtMost(6)))
+                    }
+                }
+            } else {
+                freeStreak = 0
+                freeLevel = 0
+            }
+        }
+
+        lesson?.let { l ->
+            val starsBefore = lessonProgress?.stars ?: 0
+            val updated = progressManager.recordAttempt(l.id, accuracy, solo = pressSolo)
+            lessonProgress = updated
+            if (updated.stars > starsBefore) {
+                celebrateStars = updated.stars
+                audioManager.playChime(doubleArrayOf(523.25, 659.25, 783.99, 1046.50)) // C E G C
+                if (vibrationEnabled) hapticManager.celebrate()
+            }
+        }
+        lastPitchCents = pitchCents
+    }
+
+    // The microphone as the pad: a sound starting is a press, its end the release (and its pitch is
+    // checked against the note it should be). Listens only while on, allowed and on screen.
+    var micHolding by remember { mutableStateOf(false) }
+    var micStartedGuide by remember { mutableStateOf(false) }
+    val onMicStart by rememberUpdatedState { t: Long ->
+        if (!isHolding && !adjusting) {
+            micStartedGuide = holdBegin(t, fromMic = true)
+            micHolding = true
+        }
+    }
+    val onMicEnd by rememberUpdatedState { t: Long, hz: Double? ->
+        if (micHolding) {
+            micHolding = false
+            val cents = if (settings.pitchCheck && hz != null && heldHz > 0.0 && !demoMode) MicInput.centsOff(hz, heldHz) else null
+            holdFinish(t, micStartedGuide, cents)
+        }
+    }
+    val micActive = settings.micInput && micGranted && screenOn
+    DisposableEffect(micActive) {
+        val mic = if (micActive) MicInput(onStart = { onMicStart(it) }, onEnd = { t, hz -> onMicEnd(t, hz) }) else null
+        mic?.sensitivityDb = settings.micSensitivity.toFloat()
+        mic?.start()
+        micRef[0] = mic
+        onDispose {
+            mic?.stop()
+            micRef[0] = null
+            if (micHolding) { micHolding = false; isHolding = false }
+        }
+    }
+    LaunchedEffect(settings.micSensitivity) { micRef[0]?.sensitivityDb = settings.micSensitivity.toFloat() }
+
     // Every button answers its press with a soft tap and a short buzz (as the sound and vibration
     // toggles allow), so a press is felt and heard, not only seen
     val tapFeedback: () -> Unit = remember {
@@ -1221,6 +1449,39 @@ fun RhythmPlayScreen(
                             imageVector = Icons.Filled.Lightbulb,
                             contentDescription = null,
                             tint = if (lightEnabled) Color.Yellow.copy(alpha = 0.35f + 0.65f * fader.level(Aid.LIGHT)) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    CueToggle(
+                        label = stringResource(R.string.cd_mic),
+                        onToggle = {
+                            if (!settings.micInput && !micAllowed()) {
+                                settings.micInput = true
+                                micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                micGranted = micAllowed()
+                                settings.micInput = !settings.micInput
+                            }
+                        },
+                        menu = {
+                            Text(stringResource(R.string.mic_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(stringResource(R.string.mic_sensitivity), fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                            Slider(
+                                value = (36 - settings.micSensitivity).toFloat(), // right = more sensitive
+                                onValueChange = { settings.micSensitivity = 36 - it.roundToInt() },
+                                valueRange = 6f..30f
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.mic_pitch_check), fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                Switch(checked = settings.pitchCheck, onCheckedChange = { settings.pitchCheck = it })
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (settings.micInput) Icons.Filled.Mic else Icons.Filled.MicOff,
+                            contentDescription = null,
+                            tint = if (micActive) Miss else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -1513,56 +1774,7 @@ fun RhythmPlayScreen(
                             awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     val pressedAt = down.uptimeMillis
-                                    isHolding = true
-                                    startTime = pressedAt
-                                    lastInteractionAt = pressedAt
-                                    panelShown = true
-                                    // Pressing while stopped starts playing, with this press as beat 1. While
-                                    // playing, the guide keeps its own time and the press shows against it.
-                                    val pressStartedGuide = !isPlaying
-                                    if (pressStartedGuide) startPlaying(pressedAt) else lastActivityAt = pressedAt
-                                    presses.add(PressMark(pressedAt, null, null))
-                                    runner.press(pressedAt, guideAt(pressedAt))
-                                    while (presses.size > 40) presses.removeAt(0)
-                                    pressSolo = !isPlaying || beatLevel() == 0f || !settings.beatSound // no audible beat
-                                    pressBarPulse = if (!pressStartedGuide && isPlaying && lastBeatAt > 0 && beatInBar >= 0) {
-                                        val pulse = timeSignature.pulseMs(playBpm)
-                                        val ahead = ((pressedAt - lastBeatAt) / pulse).roundToInt() // nearest pulse
-                                        (beatInBar + ahead) % timeSignature.pulsesPerBar
-                                    } else 0 // without the beat, a hold starts a bar
-                                    pressOnsetError = if (pressStartedGuide) 0f else if (isPlaying && lastBeatAt > 0) {
-                                        val interval = timeSignature.pulseMs(playBpm).toFloat()
-                                        val phase = ((pressedAt - lastBeatAt) % interval) / interval
-                                        min(phase, 1f - phase)
-                                    } else 1f
-                                    if (demoMode) {
-                                        // The player's own press, told apart from the guide's cue by every
-                                        // sense: a bell (not the tone), two light taps (not one firm one),
-                                        // a gold rim (not the white flash)
-                                        if (mySoundOn()) {
-                                            audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND))
-                                            // ...and the held note too, a fifth above the guide's, swelling each cycle
-                                            audioManager.instrument2 = settings.instrument
-                                            audioManager.frequency2 = audioManager.frequency * 1.5
-                                            audioManager.startTone2(0.05f)
-                                        }
-                                        // Two light taps, then a steady buzz for the whole press (once the
-                                        // vibration has faded to "taps only", just the taps)
-                                        if (vibOn()) {
-                                            if (fader.stage(Aid.VIBRATION) < 2) hapticManager.touchAndHold() else hapticManager.touch()
-                                        }
-                                        if (lightOn()) scope.launch {
-                                            touchFlash.snapTo(1f)
-                                            touchFlash.animateTo(0f, animationSpec = tween(durationMillis = 400))
-                                        }
-                                    } else {
-                                        val hz = nextNoteHz() // the scale and its diagram walk on even when the sound has faded
-                                        if (mySoundOn()) {
-                                            audioManager.frequency = hz
-                                            audioManager.startTone(0.05f) // swells from here
-                                        }
-                                    }
-                                    startHoldHaptics(pressedAt)
+                                    val pressStartedGuide = holdBegin(pressedAt, fromMic = false)
 
                                     // Follow the finger until it lifts; leaving the pad doesn't cancel. The first
                                     // direction of the slide picks what it changes: up/down = tempo (up = faster),
@@ -1671,115 +1883,20 @@ fun RhythmPlayScreen(
                                         throw e
                                     }
                                     val releaseTime = releasedAt ?: SystemClock.uptimeMillis()
-                                    val heldMs = releaseTime - startTime
-                                    isHolding = false
-                                    audioManager.stopTone()
-                                    audioManager.stopTone2()
-                                    hapticManager.endHold()
-                                    lastInteractionAt = SystemClock.uptimeMillis()
-                                    lastActivityAt = lastInteractionAt
                                     if (sliding) {
+                                        isHolding = false
+                                        audioManager.stopTone()
+                                        audioManager.stopTone2()
+                                        hapticManager.endHold()
+                                        lastInteractionAt = SystemClock.uptimeMillis()
+                                        lastActivityAt = lastInteractionAt
                                         // The joystick is let go: a change sound, then the new tempo or note
                                         // from beat 1 (or it goes on, if it already plays from a rest). A slide
                                         // is never counted as a hold.
                                         adjustDone()
                                         return@awaitEachGesture
                                     }
-                                    if (heldMs < MIN_HOLD_MS) {
-                                        if (presses.isNotEmpty()) presses.removeAt(presses.lastIndex)
-                                        return@awaitEachGesture
-                                    }
-                                    // The ring now counts the rest down. While playing it ends where the guide's
-                                    // next note starts, so it is empty exactly when the next press is due.
-                                    if (isPlaying) {
-                                        restStartedAt = releaseTime
-                                        restEndsAt = guideAt(releaseTime)
-                                            ?.nextNoteStart(releaseTime + currentRestMs / 4)
-                                            ?: (releaseTime + currentRestMs)
-                                    }
-                                    // Demo mode: a softer, lower version of the press sound marks the release
-                                    if (demoMode && mySoundOn()) audioManager.playTouchSound(settings.touchSound, settings.touchPitch, volumeGain(settings.touchVolume) * fader.level(Aid.SOUND), release = true)
-
-                                    // The player gets it: let the hint go after a couple of holds
-                                    holdsSinceHint++
-                                    if (holdsSinceHint >= HOLDS_TO_HIDE_HINT) hintVisible = false
-
-                                    val accuracy = progressManager.calculateAccuracy(currentTargetMs, heldMs)
-                                    // Also how far the press was from where the guide's note started
-                                    // (nothing to compare with when this press itself started the guide)
-                                    val onsetMs = if (pressStartedGuide) null else {
-                                        guideAt(startTime)?.let { startTime - it.nearestNoteStart(startTime) }
-                                    }
-                                    val result = HoldResult(heldMs, currentTargetMs, accuracy, onsetMs)
-                                    if (presses.isNotEmpty()) {
-                                        presses[presses.lastIndex] = PressMark(startTime, releaseTime, result.ratio)
-                                    }
-                                    lastResult = result
-                                    val inBand = releaseCoach.onRelease(result.ratio)
-                                    releaseHit = inBand
-                                    scope.launch {
-                                        releaseFlash.snapTo(1f)
-                                        releaseFlash.animateTo(0f, animationSpec = tween(durationMillis = 450))
-                                    }
-                                    goodRun = if (inBand) goodRun + 1 else 0
-                                    runner.release(releaseTime, result.ratio, inBand, goodRun)
-                                    sessionHolds++
-                                    sessionAccuracy += accuracy
-                                    history.add(result)
-                                    if (history.size > HISTORY_SIZE) history.removeAt(0)
-
-                                    // Optional: on the beat and the right length, fade the click so they carry the rhythm
-                                    // Optional: on the beat and the right length, the chosen aids fade so the
-                                    // player carries the rhythm; losing it brings them back for a while
-                                    if (isPlaying) {
-                                        val good = accuracy >= 0.8f && pressOnsetError <= ONSET_TOLERANCE
-                                        val fading = settings.fadingAids
-                                        if (fading.isNotEmpty()) fader.onHold(good, fading, settings.fadeAuto, settings.fadePace)
-                                        musicLevel.onHold(good) // the melody opens up as the rhythm settles
-                                    }
-
-                                    if (lesson == null) {
-                                        val good = accuracy >= 0.8f && (onsetMs == null || abs(onsetMs) <= ONSET_OK_MS * 2)
-                                        if (good) {
-                                            freeStreak++
-                                            settings.freeStars = settings.freeStars + 1
-                                            if (freeStreak == fibonacciMilestone(freeLevel)) {
-                                                freeLevel++
-                                                bonusStars = freeStreak
-                                                bonusLevel = freeLevel
-                                                settings.freeStars = settings.freeStars + freeStreak
-                                                // The excitement grows with every milestone: a longer, quicker run of
-                                                // notes, then the buzz, then more stars flying out
-                                                if (soundEnabled) {
-                                                    val count = (2 + freeLevel).coerceAtMost(9)
-                                                    audioManager.playChime(
-                                                        DoubleArray(count) { Scale.MAJOR.hz(523.25, it) },
-                                                        gapMs = (110 - freeLevel * 8).coerceAtLeast(55),
-                                                        level = (0.18 + 0.02 * freeLevel).coerceAtMost(0.3)
-                                                    )
-                                                }
-                                                if (vibrationEnabled && freeLevel >= 3) hapticManager.celebrate()
-                                                scope.launch {
-                                                    bonusBurst.snapTo(0f)
-                                                    bonusBurst.animateTo(1f, animationSpec = tween(durationMillis = 900 + 120 * freeLevel.coerceAtMost(6)))
-                                                }
-                                            }
-                                        } else {
-                                            freeStreak = 0
-                                            freeLevel = 0
-                                        }
-                                    }
-
-                                    lesson?.let { l ->
-                                        val starsBefore = lessonProgress?.stars ?: 0
-                                        val updated = progressManager.recordAttempt(l.id, accuracy, solo = pressSolo)
-                                        lessonProgress = updated
-                                        if (updated.stars > starsBefore) {
-                                            celebrateStars = updated.stars
-                                            audioManager.playChime(doubleArrayOf(523.25, 659.25, 783.99, 1046.50)) // C E G C
-                                            if (vibrationEnabled) hapticManager.celebrate()
-                                        }
-                                    }
+                                    holdFinish(releaseTime, pressStartedGuide, pitchCents = null)
                             }
                         },
                     contentAlignment = Alignment.Center
@@ -1963,6 +2080,23 @@ fun RhythmPlayScreen(
                             flashHit = releaseHit,
                             alpha = PULSE_ALPHA[fader.stage(Aid.PULSE)]
                         )
+                        // ...and between notes, the same ring shows the next press coming: it closes in
+                        // over the rest and lights up green when it is time to press
+                        val g = if (isPlaying && !isHolding && !adjusting) guideAt(t) else null
+                        if (g != null && t >= g.at) {
+                            val pos = (t - g.at) % g.cycleMs
+                            val tol = maxOf(80L, g.noteMs / 5)
+                            // Due: the note that started just now (still in time), else the next one
+                            val untilMs = if (pos <= tol) -pos else g.cycleMs - pos
+                            drawPressRing(
+                                untilMs = untilMs,
+                                approachMs = minOf(g.restMs.coerceAtLeast(200L), g.cycleMs - tol),
+                                nowMs = tol,
+                                targetRadius = 131.dp.toPx(),
+                                maxGap = 38.dp.toPx(),
+                                alpha = PULSE_ALPHA[fader.stage(Aid.PULSE)]
+                            )
+                        }
                     }
 
                     // Free play bonus: stars fly out of the pad, more of them at every milestone
@@ -2176,6 +2310,14 @@ fun RhythmPlayScreen(
                         }
                     }
                     val result = lastResult
+                    // A sung or played note: on it, or how far above or below
+                    val pitchText = lastPitchCents?.let { c ->
+                        when {
+                            abs(c) <= PITCH_OK_CENTS -> stringResource(R.string.mic_pitch_ok)
+                            c > 0 -> stringResource(R.string.mic_pitch_high, c)
+                            else -> stringResource(R.string.mic_pitch_low, -c)
+                        }
+                    }
                     val onsetText = result?.onsetMs?.let { ms ->
                         when {
                             abs(ms) <= ONSET_OK_MS -> stringResource(R.string.onset_on_time)
@@ -2192,7 +2334,7 @@ fun RhythmPlayScreen(
                             roundOver -> stringResource(R.string.session_summary, sessionHolds, average)
                             result != null -> stringResource(
                                 R.string.lesson_result, result.heldMs / 1000.0, (result.ratio * 100).roundToInt()
-                            ) + (onsetText?.let { "  ·  $it" } ?: "")
+                            ) + (onsetText?.let { "  ·  $it" } ?: "") + (pitchText?.let { "  ·  $it" } ?: "")
                             demoMode -> stringResource(R.string.hint_demo)
                             currentLesson != null -> stringResource(R.string.hint_lesson)
                             else -> stringResource(R.string.hint_free_play)

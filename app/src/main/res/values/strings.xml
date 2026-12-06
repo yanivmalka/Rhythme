@@ -349,4 +349,11 @@
     <string name="bg_tempo">%1$d BPM · tap to return</string>
     <string name="bg_stop">Stop</string>
     <string name="bg_play_title">Keep playing in the background</string>
+    <string name="cd_mic">Play into the microphone</string>
+    <string name="mic_hint">Sing, clap or play an instrument: a sound starting is a press, its end the release. Headphones keep the app\'s own sounds out of the microphone.</string>
+    <string name="mic_sensitivity">Microphone sensitivity</string>
+    <string name="mic_pitch_check">Check the note sung or played</string>
+    <string name="mic_pitch_ok">♪ on the note</string>
+    <string name="mic_pitch_high">♪ %1$d cents high</string>
+    <string name="mic_pitch_low">♪ %1$d cents low</string>
 </resources>
