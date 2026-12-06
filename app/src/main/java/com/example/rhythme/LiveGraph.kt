@@ -168,7 +168,17 @@ fun LiveGraph(
         }
         fun drawGuide(outline: Boolean) {
             if (still) { drawGuidePart(outline, tMin, gMax, 1f); return }
-            drawGuidePart(outline, tMin, t0, pastAlpha)
+            // With the wave gone, a note shows only once it has fully passed the "now" line: not
+            // bit by bit while it crosses, which would give the answer away mid-note
+            var pastEnd = t0
+            if (guideAlpha <= 0f) {
+                val g = anchors.lastOrNull { it.at <= t0 }?.takeIf { it.active && t0 < it.until }
+                if (g != null) {
+                    val pos = (t0 - g.at) % g.cycleMs
+                    if (pos < g.noteMs) pastEnd = t0 - pos
+                }
+            }
+            drawGuidePart(outline, tMin, pastEnd, pastAlpha)
             drawGuidePart(outline, t0, gMax, guideAlpha)
         }
         drawGuide(outline = false)
