@@ -1,7 +1,9 @@
 package com.example.rhythme
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.border
@@ -95,6 +97,12 @@ private fun noteName(semitone: Int) = NOTE_NAMES[((semitone % 12) + 12) % 12]
 
 private fun rootOf(pitchIndex: Int) = PITCH_SEMITONES[pitchIndex.coerceIn(PITCH_SEMITONES.indices)]
 
+/** A note above or below the octave shown, moved into it (the octave's top note stays 12). */
+internal fun foldIntoOctave(semi: Int): Int = if (semi in 0..12) semi else Math.floorMod(semi, 12)
+
+/** The notes of the figure playing now, as places in the octave shown (0..11; 12 counts as 0). */
+private fun figureClasses(figure: List<Int>): Set<Int> = figure.map { Math.floorMod(it, 12) }.toSet()
+
 // ------------------------------------------------------------------ Piano
 
 /**
@@ -108,11 +116,13 @@ internal fun PianoDiagram(
     current: Int?,
     showNames: Boolean,
     modifier: Modifier = Modifier,
-    octaveShift: Int = 0
+    octaveShift: Int = 0,
+    figure: List<Int> = emptyList()
 ) {
     val measurer = rememberTextMeasurer()
     val gold = Gold
     val hit = Hit
+    val inFigure = figureClasses(figure)
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Canvas(modifier) {
             val root = rootOf(pitchIndex)
@@ -124,7 +134,7 @@ internal fun PianoDiagram(
             val keyW = size.width / whites
             val h = size.height
             val inScale = scale.semitones.map { root + it }.toSet()
-            val currentAbs = current?.let { root + it }
+            val currentAbs = current?.let { root + foldIntoOctave(it) }
 
             // White keys first, then the black ones on top
             val centers = HashMap<Int, Offset>()
@@ -160,7 +170,7 @@ internal fun PianoDiagram(
                 val c = centers[s] ?: continue
                 // With names: the octave too (C4, D4 …), so a change of octave shows at once
                 val label = if (showNames) noteName(s) + (4 + octaveShift + Math.floorDiv(s, 12)) else null
-                drawNoteDot(c, r, s % 12 == root % 12, s == currentAbs, gold, hit, label, measurer, fontSp = (keyW * 0.36f / density).coerceIn(7f, 13f))
+                drawNoteDot(c, r, s % 12 == root % 12, s == currentAbs, gold, hit, label, measurer, fontSp = (keyW * 0.36f / density).coerceIn(7f, 13f), inFigure = Math.floorMod(s - root, 12) in inFigure)
             }
         }
     }
@@ -179,9 +189,12 @@ private fun DrawScope.drawNoteDot(
     hit: Color,
     label: String?,
     measurer: TextMeasurer,
-    fontSp: Float = r * 0.9f / (density / 1f) * 1.2f
+    fontSp: Float = r * 0.9f / (density / 1f) * 1.2f,
+    inFigure: Boolean = false
 ) {
     if (isCurrent) drawCircle(gold.copy(alpha = 0.35f), radius = r * 1.9f, center = c)
+    // A note of the figure playing now (arpeggio, inversion …): a gold ring, so the whole shape shows
+    if (inFigure && !isCurrent) drawCircle(gold, radius = r * 1.3f, center = c, style = Stroke(width = (r * 0.22f).coerceAtLeast(2f)))
     drawCircle(if (isCurrent) gold else if (isRoot) RootViolet else hit, radius = r, center = c)
     if (isRoot) drawCircle(RootViolet, radius = r * 1.5f, center = c, style = Stroke(width = (r * 0.2f).coerceAtLeast(1.8f)))
     if (label != null) {
@@ -284,11 +297,13 @@ internal fun GuitarDiagram(
     current: Int?,
     showNames: Boolean,
     modifier: Modifier = Modifier,
-    octaveShift: Int = 0
+    octaveShift: Int = 0,
+    figure: List<Int> = emptyList()
 ) {
     val measurer = rememberTextMeasurer()
     val gold = Gold
     val hit = Hit
+    val inFigure = figureClasses(figure)
     val faint = Track
     val ink = InkSecondary
     val pos = remember(scale, pitchIndex, octaveShift) { guitarPosition(scale, pitchIndex, octaveShift) }
@@ -334,12 +349,12 @@ internal fun GuitarDiagram(
                 drawArrow(from, to, r * 1.1f, ink)
             }
 
-            val currentPitch = current?.let { pos.rootPitch + it }
+            val currentPitch = current?.let { pos.rootPitch + foldIntoOctave(it) }
             for (n in pos.notes) {
                 val c = Offset(xOf(n.fret), yOf(n.string))
                 val isRoot = n.pitch % 12 == pos.rootPitch % 12
                 val label = if (showNames) noteName(4 + n.pitch) else n.finger.toString()
-                drawNoteDot(c, r, isRoot, n.pitch == currentPitch, gold, hit, label, measurer, fontSp = small)
+                drawNoteDot(c, r, isRoot, n.pitch == currentPitch, gold, hit, label, measurer, fontSp = small, inFigure = Math.floorMod(n.pitch - pos.rootPitch, 12) in inFigure)
             }
         }
     }
@@ -376,18 +391,36 @@ internal fun ScaleDiagramCard(
     scale: Scale,
     pitchIndex: Int,
     octaveShift: Int,
-    step: Int,
+    note: LiveNote?,
     guitar: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val current = if (step >= 0) scale.semitones[scale.indexAt(step)] else null
-    Column(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+    val current = note?.semi
+    val figure = note?.figure ?: emptyList()
+    Box(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         if (guitar) {
-            GuitarDiagram(scale, pitchIndex, current, showNames = false, octaveShift = octaveShift, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp))
+            GuitarDiagram(scale, pitchIndex, current, showNames = false, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp))
         } else {
-            PianoDiagram(scale, pitchIndex, current, showNames = false, octaveShift = octaveShift, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp))
+            PianoDiagram(scale, pitchIndex, current, showNames = false, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp))
         }
+        // The technique heard now, so a player at a real instrument can copy it
+        note?.technique?.let { TechniqueTag(it, Modifier.align(Alignment.TopEnd)) }
     }
+}
+
+/** The name of the technique playing now, in a small gold tag. */
+@Composable
+internal fun TechniqueTag(t: Technique, modifier: Modifier = Modifier) {
+    Text(
+        stringResource(t.nameRes),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        color = DotInk,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Gold)
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+    )
 }
 
 /**
@@ -454,7 +487,8 @@ internal fun ScaleDiagramDialog(
     baseHz: Double = PITCHES_HZ[pitchIndex.coerceIn(PITCHES_HZ.indices)],
     octave: Int? = null,
     octaveShift: Int = 0,
-    liveStep: Int? = null,
+    live: Boolean = false,
+    liveNote: LiveNote? = null,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -467,7 +501,6 @@ internal fun ScaleDiagramDialog(
             var playing by remember { mutableStateOf(false) }
             var litStep by remember { mutableStateOf(-1) }
             val steps = scale.semitones.size
-            val live = liveStep != null
 
             // The slow play-through: one note about every 0.8 s, up the scale once (only when the
             // practice isn't playing: never two rhythms over the same scale)
@@ -512,7 +545,7 @@ internal fun ScaleDiagramDialog(
                     Text(stringResource(R.string.sd_none), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     val current = when {
-                        liveStep != null -> if (liveStep >= 0) scale.semitones[scale.indexAt(liveStep)] else null
+                        live -> liveNote?.semi
                         litStep >= 0 -> scale.semitones[litStep.coerceIn(0, steps - 1)]
                         else -> null
                     }
@@ -521,6 +554,8 @@ internal fun ScaleDiagramDialog(
                         fontSize = 13.sp,
                         color = if (live) Gold else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    val figure = if (live) liveNote?.figure ?: emptyList() else emptyList()
+                    if (live) liveNote?.technique?.let { TechniqueTag(it) }
                     // One instrument at a time, the same one the small card shows
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !guitar, onClick = { onGuitarChange(false) }, label = { Text(stringResource(R.string.sd_piano)) })
@@ -531,7 +566,7 @@ internal fun ScaleDiagramDialog(
                             FilterChip(selected = names, onClick = { names = true }, label = { Text(stringResource(R.string.sd_names)) })
                             FilterChip(selected = !names, onClick = { names = false }, label = { Text(stringResource(R.string.sd_fingers)) })
                         }
-                        GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, modifier = Modifier.fillMaxWidth().height(if (live) 230.dp else 190.dp))
+                        GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 230.dp else 190.dp))
                         val moved = remember(scale, pitchIndex, octaveShift) { guitarPosition(scale, pitchIndex, octaveShift).octaveMoved }
                         if (moved != 0) {
                             Text(
@@ -542,7 +577,7 @@ internal fun ScaleDiagramDialog(
                         }
                         Text(stringResource(R.string.sd_guitar_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                        PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp))
+                        PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp))
                     }
                     if (!live) {
                         Button(onClick = { playing = !playing }, modifier = Modifier.fillMaxWidth().height(52.dp)) {

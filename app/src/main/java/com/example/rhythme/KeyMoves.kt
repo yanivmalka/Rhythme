@@ -22,8 +22,10 @@ private fun semitoneOf(pitchIndex: Int): Int = if (pitchIndex >= ROOT_SEMITONES.
  *
  * Without [harmonic] each one that changes is drawn at random. With [harmonic] the moves follow
  * musical custom, so they sound like one piece going on:
- * - the scale goes to its relative (C major ↔ A minor: the very same notes) when that note can be
- *   picked, else to a close one on the same note (major → pentatonic, minor → blues);
+ * - the scale goes to a close relative, at random: the very same notes from another starting note
+ *   (C major ↔ A minor ↔ D dorian, G mixolydian → C major, A harmonic minor ↔ E Ahava Raba) when
+ *   that note can be picked, or a near scale on the same note (major → mixolydian / pentatonic,
+ *   minor → harmonic minor / dorian / blues / Japanese);
  * - the starting note moves to a neighbour on the circle of fifths (a fifth up, or a fourth up);
  * - the octave moves one step at a time, up and then back down ([octaveDir], turned at the ends);
  * - when the octave doesn't change by itself, the new starting note takes the octave that keeps it
@@ -51,13 +53,27 @@ fun nextKey(
     val oldRoot = semitoneOf(cur.pitchIndex)
     var rootMoved = false
     if (changeScale) {
-        when (cur.scale) {
-            Scale.MAJOR -> rootIndexOf(oldRoot - 3)?.let { index = it; scale = Scale.MINOR; rootMoved = true } ?: run { scale = Scale.PENTATONIC }
-            Scale.MINOR -> rootIndexOf(oldRoot + 3)?.let { index = it; scale = Scale.MAJOR; rootMoved = true } ?: run { scale = Scale.BLUES }
-            Scale.PENTATONIC -> scale = Scale.MAJOR
-            Scale.BLUES -> scale = Scale.MINOR
-            Scale.NONE -> scale = Scale.MAJOR
+        // Close relatives: the same notes from another starting note (C major = A minor = D dorian =
+        // G mixolydian; A harmonic minor = E Ahava Raba), or a near scale on the same note
+        fun on(shift: Int, s: Scale): Pair<Int, Scale>? = rootIndexOf(oldRoot + shift)?.let { it to s }
+        val same = if (cur.pitchIndex >= ROOT_SEMITONES.size) 0 else cur.pitchIndex
+        fun here(s: Scale) = same to s
+        val options: List<Pair<Int, Scale>> = when (cur.scale) {
+            Scale.MAJOR -> listOfNotNull(on(-3, Scale.MINOR), on(2, Scale.DORIAN), here(Scale.MIXOLYDIAN), here(Scale.PENTATONIC))
+            Scale.MINOR -> listOfNotNull(on(3, Scale.MAJOR), here(Scale.HARMONIC_MINOR), here(Scale.DORIAN), here(Scale.BLUES), here(Scale.JAPANESE))
+            Scale.PENTATONIC -> listOf(here(Scale.MAJOR))
+            Scale.BLUES -> listOf(here(Scale.MINOR))
+            Scale.HARMONIC_MINOR -> listOfNotNull(here(Scale.MINOR), on(7, Scale.AHAVA_RABA))
+            Scale.AHAVA_RABA -> listOfNotNull(on(5, Scale.HARMONIC_MINOR)).ifEmpty { listOf(here(Scale.HARMONIC_MINOR)) }
+            Scale.DORIAN -> listOfNotNull(here(Scale.MINOR), on(-2, Scale.MAJOR))
+            Scale.MIXOLYDIAN -> listOfNotNull(here(Scale.MAJOR), on(5, Scale.MAJOR))
+            Scale.JAPANESE -> listOf(here(Scale.MINOR))
+            Scale.WHOLE_TONE -> listOf(here(Scale.MAJOR))
+            Scale.NONE -> listOf(here(Scale.MAJOR))
         }
+        val (i, s) = options.random(rnd)
+        if (i != same) { index = i; rootMoved = true }
+        scale = s
     }
     if (changeNote && !rootMoved) {
         // A fifth up or a fourth up, whichever can be picked (both when possible, at random)
