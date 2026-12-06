@@ -1760,7 +1760,7 @@ fun RhythmPlayScreen(
             val pad: @Composable () -> Unit = {
                 Box(Modifier.size(300.dp * padScale), contentAlignment = Alignment.Center) {
                 Box(Modifier.requiredSize(300.dp).graphicsLayer { scaleX = padScale; scaleY = padScale }, contentAlignment = Alignment.Center) {
-                // Hold pad: beat ripple, progress ring, circle
+                // Hold pad: progress ring (with the beat glow), outer press/release ring, circle
                 val lightStage = fader.stage(Aid.LIGHT)
                 val lightLevel = settings.lightLevel / 100f * fader.level(Aid.LIGHT)
                 // The flashes at a note's start stay bright longer than the glow: they go last
@@ -1901,38 +1901,9 @@ fun RhythmPlayScreen(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    // Beat ripple: expands and fades behind everything (draw-only, no layout change). While
-                    // holding, the release ring takes its place outside the pad.
-                    if (isPlaying && !isHolding) {
-                        Box(
-                            modifier = Modifier
-                                .size(262.dp)
-                                .graphicsLayer {
-                                    val p = ripple.value
-                                    val reach = if (beatInBar == 0) 0.2f else 0.12f // beat 1 ripples further
-                                    scaleX = 1f + reach * p
-                                    scaleY = 1f + reach * p
-                                    alpha = (1f - p) * 0.8f * PULSE_ALPHA[fader.stage(Aid.PULSE)] // the pulse fades with the graph's
-                                }
-                                .border(width = 3.dp, color = RingBlue, shape = CircleShape)
-                        )
-                    }
-
-                    // Rest ring: during a rest a gray ring widens around the pad, reaching its full
-                    // size exactly when the rest is over and the next note is due
-                    Box(
-                        modifier = Modifier
-                            .size(262.dp)
-                            .graphicsLayer {
-                                val r = restProgress(now())
-                                if (r < 0f) alpha = 0f else {
-                                    scaleX = 1f + 0.2f * r
-                                    scaleY = 1f + 0.2f * r
-                                    alpha = 0.9f - 0.6f * r
-                                }
-                            }
-                            .border(width = 4.dp, color = RestGray, shape = CircleShape)
-                    )
+                    // No ring widens outward any more (the beat ripple and the rest ring are gone): the
+                    // only moving ring is the outer one closing in, "something is coming". The beat
+                    // shows as a still glow of the pad's ring instead (below).
 
                     // Progress ring, drawn from the clock. While holding it fills toward the target (green =
                     // release now, red = too long) and each further lap paints over it in a shade. After the
@@ -1981,6 +1952,16 @@ fun RhythmPlayScreen(
                             startAngle = 0f, sweepAngle = 360f, useCenter = false,
                             topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke)
                         )
+                        // The beat: the ring lights up for a moment where it is, without moving
+                        // (beat 1 of the bar in gold); not while holding, when the fill speaks
+                        if (isPlaying && !isHolding) {
+                            val glow = (1f - ripple.value) * PULSE_ALPHA[fader.stage(Aid.PULSE)]
+                            if (glow > 0f) drawArc(
+                                color = (if (beatInBar == 0) StarGold else RingBlue).copy(alpha = 0.55f * glow),
+                                startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                                topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke)
+                            )
+                        }
                         under?.let {
                             drawArc(
                                 color = it,
@@ -2066,8 +2047,7 @@ fun RhythmPlayScreen(
                     }
 
                     // When to let go: the ring shrinking onto the target band (fades with the graph's pulse)
-                    // It closes in from outside the pad onto its outer ring, in place of the beat's
-                    // widening ripple (hidden while holding), so the finger never covers it
+                    // It closes in from outside the pad onto its outer ring, so the finger never covers it
                     Canvas(Modifier.requiredSize(340.dp)) {
                         val t = now()
                         drawReleaseRing(
