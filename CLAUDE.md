@@ -12,6 +12,9 @@
 - כל ההחלטות על המוצר והעיצוב, והבאגים הפתוחים, נמצאים ב־[docs/DESIGN.md](docs/DESIGN.md). לקרוא אותו לפני כל שינוי בממשק.
 - החלטה חדשה שיניב מקבל נרשמת שם, באותו PR.
 
+## עבודה ב־Git בריפו הזה
+- עובדים ב־branch ו־PR, ו־Claude ממזג את ה־PR בעצמו אחרי שה־build עובר, בלי לחכות לאישור.
+
 ## Git identity
 
 All commits in this repository must be authored and committed as:
