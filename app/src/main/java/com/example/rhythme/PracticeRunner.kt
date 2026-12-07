@@ -725,8 +725,8 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     }
 
     /** Puts [lead] / [mate] on the stage (true) or the waves (false); whoever joins the stage runs in from where he is. */
-    private fun recast(now: Long, lead: Boolean, mate: Boolean) {
-        val m = mate && duo
+    private fun recast(now: Long, lead: Boolean, withMate: Boolean) {
+        val m = withMate && duo
         var leadFrom: Pair<Float, Float>? = null
         var mateFrom: Pair<Float, Float>? = null
         if (lead && !showOn) {

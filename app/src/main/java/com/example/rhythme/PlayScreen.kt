@@ -510,7 +510,6 @@ fun RhythmPlayScreen(
     // "Complex music while only listening": with no press for a few seconds the melody plays at
     // its richest (arpeggios, inversions, octave moves); a press brings back the player's own level
     val lastPressAt = remember { longArrayOf(0L) }
-    fun onlyListening(): Boolean = isPlaying && !isHolding && SystemClock.uptimeMillis() - lastPressAt[0] >= LISTEN_ONLY_AFTER_MS
     // When to let go: a ring shrinks onto a target inside the pad; its band starts wide and narrows
     // as the player gets it right (ReleaseRing.kt)
     val releaseCoach = remember { ReleaseCoach() }
@@ -746,6 +745,7 @@ fun RhythmPlayScreen(
         resetWalk()
         audioManager.frequency = settings.baseHz
     }
+    fun onlyListening(): Boolean = isPlaying && !isHolding && SystemClock.uptimeMillis() - lastPressAt[0] >= LISTEN_ONLY_AFTER_MS
     fun nextNoteHz(): Double {
         if (scaleStep[0] >= passEnd()) {
             val k = pendingKey[0]
