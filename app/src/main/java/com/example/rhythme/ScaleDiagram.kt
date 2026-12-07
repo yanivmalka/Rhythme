@@ -2,7 +2,10 @@ package com.example.rhythme
 
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -120,14 +123,24 @@ internal fun PianoDiagram(
     showNames: Boolean,
     modifier: Modifier = Modifier,
     octaveShift: Int = 0,
-    figure: List<Int> = emptyList()
+    figure: List<Int> = emptyList(),
+    onNoteTap: ((Int) -> Unit)? = null
 ) {
     val measurer = rememberTextMeasurer()
     val gold = Gold
     val hit = Hit
     val inFigure = figureClasses(figure)
+    val tap by rememberUpdatedState(onNoteTap)
+    val tapScale by rememberUpdatedState(scale)
+    val tapPitch by rememberUpdatedState(pitchIndex)
+    val tapMod = if (onNoteTap == null) Modifier else Modifier.pointerInput(Unit) {
+        detectTapGestures { p ->
+            val idx = pianoScaleIndexAt(tapScale, tapPitch, p, size.width.toFloat(), size.height.toFloat())
+            if (idx != null) tap?.invoke(idx)
+        }
+    }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Canvas(modifier) {
+        Canvas(modifier.then(tapMod)) {
             val root = rootOf(pitchIndex)
             var lo = root
             if (isBlackKey(lo)) lo -= 1
@@ -177,6 +190,94 @@ internal fun PianoDiagram(
             }
         }
     }
+}
+
+/**
+ * Which note of the scale a tap at [p] on the piano falls on, as an index into [Scale.semitones]
+ * (the octave's top note is the last index), or null for a key outside the scale. The keys are
+ * laid out as [PianoDiagram] draws them; a black key is checked first, since it lies on top.
+ */
+private fun pianoScaleIndexAt(scale: Scale, pitchIndex: Int, p: Offset, width: Float, height: Float): Int? {
+    val root = rootOf(pitchIndex)
+    var lo = root
+    if (isBlackKey(lo)) lo -= 1
+    var hi = root + 12
+    if (isBlackKey(hi)) hi += 1
+    val whites = (lo..hi).count { !isBlackKey(it) }
+    if (whites == 0 || width <= 0f) return null
+    val keyW = width / whites
+    var key: Int? = null
+    if (p.y <= height * 0.6f) {
+        var w = 0
+        for (s in lo..hi) {
+            if (!isBlackKey(s)) { w++; continue }
+            val cx = w * keyW
+            if (p.x >= cx - keyW * 0.3f && p.x <= cx + keyW * 0.3f) { key = s; break }
+        }
+    }
+    if (key == null) {
+        val target = (p.x / keyW).toInt().coerceIn(0, whites - 1)
+        var w = 0
+        for (s in lo..hi) {
+            if (isBlackKey(s)) continue
+            if (w == target) { key = s; break }
+            w++
+        }
+    }
+    val offset = (key ?: return null) - root
+    val idx = scale.semitones.indexOf(offset)
+    return if (idx >= 0) idx else null
+}
+
+/**
+ * Plays the scale slowly by itself, from any of its notes: up to the top, then (when it started
+ * above the first note) back down to the first, so it always ends at home. [litStep] is the note
+ * sounding now, -1 when silent.
+ */
+@Stable
+internal class ScalePreview {
+    var litStep by mutableIntStateOf(-1)
+        internal set
+    var playing by mutableStateOf(false)
+        internal set
+    internal var from by mutableIntStateOf(0)
+    internal var run by mutableIntStateOf(0)
+
+    /** Starts (or starts again) from the [index]-th note of the scale. */
+    fun play(index: Int = 0) { from = index; playing = true; run++ }
+    fun stop() { playing = false }
+}
+
+/** A [ScalePreview] that plays through [audio] (null: lights the notes, silent); [enabled] false stops it. */
+@Composable
+internal fun rememberScalePreview(scale: Scale, baseHz: Double, audio: AudioManager?, enabled: Boolean): ScalePreview {
+    val preview = remember { ScalePreview() }
+    LaunchedEffect(preview.run, preview.playing, enabled, scale, baseHz) {
+        if (!preview.playing || !enabled || scale.semitones.isEmpty()) { preview.playing = false; preview.litStep = -1; return@LaunchedEffect }
+        val myRun = preview.run // a newer tap starts its own run: this one's ending must not stop it
+        val top = scale.semitones.size - 1
+        val start = preview.from.coerceIn(0, top)
+        val order = (start..top).toList() + if (start > 0) (top - 1 downTo 0).toList() else emptyList()
+        try {
+            for (i in order) {
+                preview.litStep = i
+                if (audio != null) {
+                    audio.frequency = scale.hz(baseHz, i)
+                    audio.startTone(0.4f)
+                }
+                delay(650)
+                audio?.stopTone()
+                delay(150)
+            }
+        } finally {
+            if (preview.run == myRun) {
+                audio?.stopTone()
+                preview.litStep = -1
+                preview.playing = false
+            }
+        }
+    }
+    return preview
 }
 
 /**
@@ -403,10 +504,19 @@ internal fun ScaleDiagramCard(
     modifier: Modifier = Modifier,
     staff: Boolean = false,
     sizeScale: Float = 1f,
-    onResize: ((Float) -> Unit)? = null
+    onResize: ((Float) -> Unit)? = null,
+    audio: AudioManager? = null,
+    baseHz: Double = PITCHES_HZ[pitchIndex.coerceIn(PITCHES_HZ.indices)],
+    live: Boolean = false,
+    onLiveNoteTap: ((Int) -> Unit)? = null
 ) {
-    val current = note?.semi
-    val figure = note?.figure ?: emptyList()
+    // A key tapped on the piano: while the practice plays, the practice goes on from that note;
+    // stopped, the scale plays slowly from it
+    val preview = rememberScalePreview(scale, baseHz, audio, enabled = !live)
+    val onTap: (Int) -> Unit = { i -> if (live) onLiveNoteTap?.invoke(i) else preview.play(i) }
+    val previewing = !live && preview.litStep >= 0
+    val current = if (previewing) scale.semitones[preview.litStep.coerceIn(scale.semitones.indices)] else note?.semi
+    val figure = if (previewing) emptyList() else note?.figure ?: emptyList()
     val names = sizeScale >= 1.8f
     Column(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         Box(Modifier.fillMaxWidth()) {
@@ -415,10 +525,10 @@ internal fun ScaleDiagramCard(
             } else if (guitar) {
                 GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale))
             } else {
-                PianoDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp * sizeScale))
+                PianoDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp * sizeScale), onNoteTap = onTap)
             }
             // The technique heard now, so a player at a real instrument can copy it
-            note?.technique?.let { TechniqueTag(it, Modifier.align(Alignment.TopEnd)) }
+            if (!previewing) note?.technique?.let { TechniqueTag(it, Modifier.align(Alignment.TopEnd)) }
         }
         if (onResize != null) {
             // The handle: drag down for a bigger diagram, up for a smaller one
@@ -541,6 +651,7 @@ internal fun ScaleDiagramDialog(
     octaveShift: Int = 0,
     live: Boolean = false,
     liveNote: LiveNote? = null,
+    onLiveNoteTap: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -550,31 +661,14 @@ internal fun ScaleDiagramDialog(
             modifier = Modifier.fillMaxWidth(0.96f)
         ) {
             var names by remember { mutableStateOf(true) }
-            var playing by remember { mutableStateOf(false) }
-            var litStep by remember { mutableStateOf(-1) }
+            // The slow play-through, about one note every 0.8 s, from the first note or from a
+            // tapped key (only when the practice isn't playing: never two rhythms over the same
+            // scale; while it plays, a tapped key moves the practice itself to that note)
+            val preview = rememberScalePreview(scale, baseHz, audio, enabled = !live)
+            val playing = preview.playing
+            val litStep = preview.litStep
             val steps = scale.semitones.size
-
-            // The slow play-through: one note about every 0.8 s, up the scale once (only when the
-            // practice isn't playing: never two rhythms over the same scale)
-            LaunchedEffect(playing, live) {
-                if (!playing || live) { playing = false; return@LaunchedEffect }
-                try {
-                    for (i in 0 until steps) {
-                        litStep = i
-                        if (audio != null) {
-                            audio.frequency = scale.hz(baseHz, i)
-                            audio.startTone(0.4f)
-                        }
-                        delay(650)
-                        audio?.stopTone()
-                        delay(150)
-                    }
-                } finally {
-                    audio?.stopTone()
-                    litStep = -1
-                    playing = false
-                }
-            }
+            val onTap: (Int) -> Unit = { i -> if (live) onLiveNoteTap?.invoke(i) else preview.play(i) }
 
             Column(
                 Modifier
@@ -635,10 +729,10 @@ internal fun ScaleDiagramDialog(
                         }
                         Text(stringResource(R.string.sd_guitar_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                        PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp))
+                        PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp), onNoteTap = onTap)
                     }
                     if (!live) {
-                        Button(onClick = withTap { playing = !playing }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                        Button(onClick = withTap { if (playing) preview.stop() else preview.play(0) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                             Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
                             Text(stringResource(if (playing) R.string.sd_stop else R.string.sd_play), modifier = Modifier.padding(start = 8.dp))
                         }

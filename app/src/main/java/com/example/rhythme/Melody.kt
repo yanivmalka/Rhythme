@@ -107,6 +107,20 @@ class MelodyWalker(private val rnd: Random = Random) {
         current = null
     }
 
+    /**
+     * The player tapped a note of the scale on the diagram: the walk goes on from it, the [index]-th
+     * note of the scale, upward (the top note turns back down). Any figure under way is dropped.
+     */
+    fun jumpTo(scale: Scale, index: Int) {
+        if (scale.semitones.isEmpty()) return
+        val top = scale.semitones.size - 1
+        walk = (walk / scale.period()) * scale.period() + index.coerceIn(0, top)
+        queue.clear()
+        figure = emptyList()
+        plainSince = 0
+        lastPlain.clear()
+    }
+
     /** Semitones of the [step]-th note of the plain walk, up the scale, back down and around. */
     private fun Scale.at(step: Int): Int = semitones[indexAt(step)]
 

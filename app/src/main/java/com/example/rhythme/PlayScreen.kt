@@ -739,6 +739,12 @@ fun RhythmPlayScreen(
         }
         return hz
     }
+    // A key tapped on the diagram while playing: the melody goes on from that note of the scale
+    // (with nothing planned in between: no figure, no key change already on its way)
+    fun jumpToNote(index: Int) {
+        melody.jumpTo(settings.scale, index)
+        if (pendingKey[0] != null) { pendingKey[0] = null; pendingLeadHz = null; scaleStep[0] = 0 }
+    }
     // The player picked another scale, note or octave: the scale starts again from its first note,
     // after a short pause (one beat) so the change is clearly heard and seen as a new start
     var beatStartAt by remember { mutableLongStateOf(0L) }
@@ -1721,7 +1727,11 @@ fun RhythmPlayScreen(
                         settings.scale, pitchIndex, settings.octaveShift, liveNote, guitar = settings.diagramGuitar,
                         staff = settings.instrument != Instrument.PIANO && settings.instrument != Instrument.GUITAR,
                         sizeScale = settings.diagramScale,
-                        onResize = { settings.diagramScale = it }
+                        onResize = { settings.diagramScale = it },
+                        audio = if (soundEnabled) audioManager else null,
+                        baseHz = settings.baseHz,
+                        live = isPlaying,
+                        onLiveNoteTap = { jumpToNote(it) }
                     )
                 }
                 if (showScaleDialog) {
@@ -1734,7 +1744,8 @@ fun RhythmPlayScreen(
                         octave = settings.octaveNumber,
                         octaveShift = settings.octaveShift,
                         live = isPlaying, // playing: show what plays, bigger
-                        liveNote = liveNote
+                        liveNote = liveNote,
+                        onLiveNoteTap = { jumpToNote(it) }
                     ) { showScaleDialog = false }
                 }
 
