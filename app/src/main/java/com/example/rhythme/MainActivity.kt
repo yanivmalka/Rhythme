@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
             val locale = LocalConfiguration.current.locales[0]
             val direction = if (TextUtils.getLayoutDirectionFromLocale(locale) == View.LAYOUT_DIRECTION_RTL)
                 LayoutDirection.Rtl else LayoutDirection.Ltr
-            val playSettings = remember { PlaySettings(getSharedPreferences("rhythme_settings", MODE_PRIVATE)) }
+            val playSettings = remember { PlaySettings(getSharedPreferences("rhythme_settings", MODE_PRIVATE)).apply { onAppOpen() } }
             CompositionLocalProvider(LocalLayoutDirection provides direction) {
             MyApplicationTheme(mode = playSettings.themeMode, accent = playSettings.accent) {
                     Surface(

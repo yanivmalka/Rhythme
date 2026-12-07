@@ -315,6 +315,15 @@ class PlaySettings(private val prefs: SharedPreferences) {
     var soundMode: SoundMode get() = soundModeState.value; set(v) { soundModeState.value = v; prefs.edit().putString("sound_mode", v.name).apply() }
     /** Any note sound at all (the two-player game, chimes, the diagram's play-through). */
     var soundEnabled: Boolean get() = soundMode != SoundMode.OFF; set(v) { soundMode = if (v) SoundMode.ALL else SoundMode.OFF }
+    /**
+     * Each time the app opens, the music it plays is heard: if the app's notes were left off (sound
+     * off, or only the player's own), or their volume at zero, they come back on. The player's own
+     * sound keeps its last choice.
+     */
+    fun onAppOpen() {
+        if (!soundMode.system) soundMode = if (soundMode.mine) SoundMode.ALL else SoundMode.SYSTEM
+        if (toneVolume <= 0) toneVolume = DEFAULT_VOLUME
+    }
     var vibrationEnabled: Boolean get() = vibration.value; set(v) { vibration.value = v; prefs.edit().putBoolean("vibration", v).apply() }
     var lightEnabled: Boolean get() = light.value; set(v) { light.value = v; prefs.edit().putBoolean("light", v).apply() }
     var pitchIndex: Int get() = pitch.intValue; set(v) { pitch.intValue = v; prefs.edit().putInt("pitch", v).apply() }
