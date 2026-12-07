@@ -52,6 +52,11 @@ internal class StageShow(private val rnd: Random = Random) {
     private var order: List<Act> = emptyList()
     private var orderAt = 0
     private var duo = false
+    /** Who is on the stage: the first man ([withLead]), his mate ([withMate]), or both. */
+    private var withLead = true
+    private var withMate = false
+    /** The one performing a solo act (0 = the first man, 1 = the mate). */
+    private var me = 0
     private val last = arrayOf(Spot(0.5f, 0f), Spot(-0.05f, 0f))
     private val from = arrayOf(Spot(0.5f, 0f), Spot(-0.05f, 0f))
     private var started = false
@@ -60,15 +65,27 @@ internal class StageShow(private val rnd: Random = Random) {
     val leadSx: Float get() = last[0].sx
     val leadUp: Float get() = last[0].up
 
-    /** The show begins at [now], with the first man at [sx] (share of the width), [up] above the floor. */
-    fun begin(now: Long, sx: Float, up: Float, withMate: Boolean, mateSx: Float) {
-        duo = withMate
-        last[0].sx = sx; last[0].up = up
-        last[1].sx = mateSx; last[1].up = 0f
-        order = emptyList()
-        started = false
-        actAt = now
+    /**
+     * Who is on the stage from [now] on. One who joins comes from where he is now ([leadFrom] /
+     * [mateFrom]: share of the width and height above the floor); a new act begins for the new cast.
+     */
+    fun cast(now: Long, lead: Boolean, mate: Boolean, leadFrom: Pair<Float, Float>?, mateFrom: Pair<Float, Float>?) {
+        if (lead && !withLead) leadFrom?.let { last[0].sx = it.first; last[0].up = it.second }
+        if (mate && !withMate) mateFrom?.let { last[1].sx = it.first; last[1].up = it.second }
+        if (!started) {
+            leadFrom?.let { last[0].sx = it.first; last[0].up = it.second }
+            mateFrom?.let { last[1].sx = it.first; last[1].up = it.second }
+        }
+        val changed = lead != withLead || mate != withMate || !started
+        withLead = lead
+        withMate = mate
+        duo = lead && mate
+        me = if (lead) 0 else 1
+        if (changed) { order = emptyList(); orderAt = 0; started = false; actAt = now }
     }
+
+    /** Nobody on the stage any more: the next cast starts a new act. */
+    fun clear() { withLead = false; withMate = false; started = false }
 
     private fun nextAct(): Act {
         val pool = Act.entries.filter { it.duo == duo }
@@ -87,7 +104,7 @@ internal class StageShow(private val rnd: Random = Random) {
         val stepMs = stepBeats(cycleMs) * cycleMs
         actSteps = ((rnd.nextLong(4000L, 7000L) / stepMs).toInt()).coerceIn(4, 12)
         if (act == Act.LEAPFROG || act == Act.TENNIS || act == Act.CAROUSEL) actSteps = actSteps.coerceAtLeast(6)
-        dir = if (last[0].sx > 0.5f) -1f else 1f
+        dir = if (last[me].sx > 0.5f) -1f else 1f
         for (i in 0..1) { from[i].sx = last[i].sx; from[i].up = last[i].up }
         started = true
     }
@@ -115,6 +132,7 @@ internal class StageShow(private val rnd: Random = Random) {
         val u = ((now - g.at).coerceAtLeast(0L)).toDouble() / cycle
         val beat = u.toLong()
         val sb = stepBeats(cycle)
+        if (!withLead && !withMate) return
         if (!started) startAct(beat, now, cycle)
         if (beat >= actBeat + actSteps * sb) startAct(beat, now, cycle)
         val v = ((u - actBeat) / sb).toFloat().coerceAtLeast(0f) // steps into the act
@@ -286,26 +304,26 @@ internal class StageShow(private val rnd: Random = Random) {
             val (x, facing) = pingPong(v / 6f, dir < 0)
             val twirl = Math.floorMod(floor(v).toInt(), 4) == 3 // every fourth note a turn on the spot
             val face = if (twirl && f in 0.25f..0.75f) -facing else facing
-            man(0, x, (if (twirl) 0.35f else 0.22f) * bounce(f), if (twirl) ManShape.CHEER else ManShape.DANCE, v / 2f,
+            man(me, x, (if (twirl) 0.35f else 0.22f) * bounce(f), if (twirl) ManShape.CHEER else ManShape.DANCE, v / 2f,
                 facing = face, tilt = if (twirl) 0f else 6f * sin(PI.toFloat() * v))
         }
 
         fun cartwheels(v: Float, f: Float) {
             val (x, facing) = pingPong(v / 7f, dir < 0)
-            man(0, x, 0.26f * bounce(f), ManShape.SHRUG, facing = facing, spin = 360f * f)
+            man(me, x, 0.26f * bounce(f), ManShape.SHRUG, facing = facing, spin = 360f * f)
         }
 
         fun bike(v: Float, i: Int, f: Float) {
             val (x, facing) = pingPong(v / 5f, dir < 0)
             val hop = i % 4 == 3
-            bicycle(0, x, if (hop) 0.45f * bounce(f) else 0f, facing, if (i % 4 == 1) -28f * bounce(f) else if (hop) -15f * bounce(f) else 0f)
+            bicycle(me, x, if (hop) 0.45f * bounce(f) else 0f, facing, if (i % 4 == 1) -28f * bounce(f) else if (hop) -15f * bounce(f) else 0f)
         }
 
         fun juggle(v: Float) {
             val cx = 0.5f + 0.1f * sin(PI.toFloat() * v / 8f)
             val s = sin(PI.toFloat() * v)
             val arms = floatArrayOf(-0.3f, -0.55f - 0.08f * s, 0.3f, -0.55f + 0.08f * s)
-            val foot = man(0, cx, 0f, ManShape.STAND, arms = arms)
+            val foot = man(me, cx, 0f, ManShape.STAND, arms = arms)
             if (blend < 1f) return
             jugglingBalls(foot, 0f, 3, v, Gold)
         }
@@ -331,15 +349,15 @@ internal class StageShow(private val rnd: Random = Random) {
             val x = 0.5f + 0.38f * sin(p)
             val facing = if (cos(p) >= 0f) 1f else -1f
             val bob = sin(v / 2f * PI.toFloat())
-            paperPlane(0, x, 1.1f + 0.45f * bob, facing, 12f * cos(v / 2f * PI.toFloat()))
+            paperPlane(me, x, 1.1f + 0.45f * bob, facing, 12f * cos(v / 2f * PI.toFloat()))
         }
 
         fun pogo(v: Float, f: Float) {
             val (x, facing) = pingPong(v / 8f, dir < 0)
             val b = bounce(f)
-            val (foot, running, _) = place(0, x, 0.8f * b)
-            if (running) { man(0, x, 0f, ManShape.RUN); return }
-            val c = color(0)
+            val (foot, running, _) = place(me, x, 0.8f * b)
+            if (running) { man(me, x, 0f, ManShape.RUN); return }
+            val c = color(me)
             val stick = h * 0.5f
             val squeeze = if (b < 0.15f) 0.75f else 1f
             val top = foot + Offset(0f, -stick * squeeze)
@@ -360,16 +378,16 @@ internal class StageShow(private val rnd: Random = Random) {
             val (x0, facing) = pingPong(spot / 6f, dir < 0)
             val (x1, _) = pingPong((spot + 1) / 6f, dir < 0)
             if (i % 2 == 0) {
-                man(0, x0 + (x1 - x0) * f, 0.1f * bounce(f), ManShape.RUN, phase = v * 2f, facing = facing)
+                man(me, x0 + (x1 - x0) * f, 0.1f * bounce(f), ManShape.RUN, phase = v * 2f, facing = facing)
             } else {
                 val shape = if (f < 0.15f || f > 0.9f) ManShape.CROUCH else ManShape.AIR
-                man(0, x1, 0.9f * bounce(f), shape, facing = facing, spin = -360f * f * facing)
+                man(me, x1, 0.9f * bounce(f), shape, facing = facing, spin = -360f * f * facing)
             }
         }
 
         fun roll(v: Float, f: Float) {
             val (x, _) = pingPong(v / 6f, dir < 0)
-            rolled(0, x, 0.5f * bounce(f), v)
+            rolled(me, x, 0.5f * bounce(f), v)
         }
 
         // ------------------------------------------------------------------ duo acts

@@ -166,6 +166,8 @@ internal fun withTap(f: () -> Unit): () -> Unit {
 
 /** Notes shorter than this don't fill the pad (too quick to follow): each one is a color change instead. */
 internal const val FAST_LIGHT_MS = 350L
+/** No press for this long while the music plays: the player is only listening. */
+internal const val LISTEN_ONLY_AFTER_MS = 4000L
 /** A sung note this close to the right one (cents, any octave) is on it: forgiving, for beginners. */
 internal const val PITCH_OK_CENTS = 50
 /**
@@ -400,6 +402,9 @@ class PlaySettings(private val prefs: SharedPreferences) {
         prefs.edit().putString("mic_cal_${micSource.name}", p?.encode() ?: "").apply()
         micCalVersion.intValue++
     }
+    private val listenRichState = mutableStateOf(prefs.getBoolean("listen_rich_music", false))
+    /** With no press for a few seconds (only listening), the melody plays at its richest. */
+    var listenRichMusic: Boolean get() = listenRichState.value; set(v) { listenRichState.value = v; prefs.edit().putBoolean("listen_rich_music", v).apply() }
     private val pitchCheckState = mutableStateOf(prefs.getBoolean("pitch_check", true))
     /** A sung or played note is checked against the note it should be. */
     var pitchCheck: Boolean get() = pitchCheckState.value; set(v) { pitchCheckState.value = v; prefs.edit().putBoolean("pitch_check", v).apply() }
@@ -502,6 +507,10 @@ fun RhythmPlayScreen(
     val runner = remember { PracticeRunner() } // the running man on the graph, when it is on
     val runnerClock = remember { mutableLongStateOf(0L) } // his own clock: he moves about while the graph stands still
     val musicLevel = remember { MusicLevel() } // how rich the melody may be (Melody.kt)
+    // "Complex music while only listening": with no press for a few seconds the melody plays at
+    // its richest (arpeggios, inversions, octave moves); a press brings back the player's own level
+    val lastPressAt = remember { longArrayOf(0L) }
+    fun onlyListening(): Boolean = isPlaying && !isHolding && SystemClock.uptimeMillis() - lastPressAt[0] >= LISTEN_ONLY_AFTER_MS
     // When to let go: a ring shrinks onto a target inside the pad; its band starts wide and narrows
     // as the player gets it right (ReleaseRing.kt)
     val releaseCoach = remember { ReleaseCoach() }
@@ -755,7 +764,7 @@ fun RhythmPlayScreen(
         scaleStep[0]++
         val semi = melody.next(
             settings.scale,
-            musicLevel.level,
+            if (settings.listenRichMusic && onlyListening()) MUSIC_LEVELS else musicLevel.level,
             canUp = settings.octaveShift < OCTAVE_RANGE.last,
             canDown = settings.octaveShift > OCTAVE_RANGE.first,
             nearEnd = scaleStep[0] >= passEnd() - 4
@@ -1234,6 +1243,7 @@ fun RhythmPlayScreen(
      * whether this press started the guide (it was stopped).
      */
     fun holdBegin(pressedAt: Long, fromMic: Boolean): Boolean {
+        lastPressAt[0] = pressedAt
         val micPress = fromMic
         isHolding = true
         startTime = pressedAt
@@ -1516,6 +1526,13 @@ fun RhythmPlayScreen(
                             LevelSlider(stringResource(R.string.volume_tone, settings.toneVolume), settings.toneVolume) { settings.toneVolume = it }
                             LevelSlider(stringResource(R.string.volume_rest, settings.restVolume), settings.restVolume) { settings.restVolume = it }
                             LevelSlider(stringResource(R.string.volume_touch, settings.touchVolume), settings.touchVolume) { settings.touchVolume = it }
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.listen_rich), fontSize = 14.sp)
+                                    Text(stringResource(R.string.listen_rich_hint), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(checked = settings.listenRichMusic, onCheckedChange = { settings.listenRichMusic = it })
+                            }
                             FadeSwitches(settings, Aid.SOUND)
                         }
                     ) {
@@ -2082,6 +2099,16 @@ fun RhythmPlayScreen(
                                 cap = StrokeCap.Butt
                             }
                         }
+                        // Too fast for the eye to follow a lap per note: the ring turns with the
+                        // metronome instead, one whole circle per click (holding, it keeps the hold's color)
+                        val pulseNow = timeSignature.pulseMs(playBpm).toLong()
+                        if (isPlaying && lastBeatAt > 0 && targetMs < FAST_LIGHT_MS && pulseNow > targetMs && t >= lastBeatAt) {
+                            sweep = ((t - lastBeatAt) % pulseNow).toFloat() / pulseNow
+                            under = null
+                            cap = StrokeCap.Round
+                            if (!isHolding) color = RingBlue
+                            noteFraction = 0f
+                        }
 
                         drawArc(
                             color = Ink.copy(alpha = 0.12f),
@@ -2296,6 +2323,7 @@ fun RhythmPlayScreen(
                                 runner.stage(SystemClock.uptimeMillis(), t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, isPlaying, guideAt(t))
                                 // Only listening: after a few seconds he plays by himself (and his mate joins, if on)
                                 runner.duo = settings.runnerPair
+                                runner.beat = beatTicks // the stage show keeps the metronome's time
                                 runner.autoTick(t, guideAt(t), enabled = isPlaying && !isHolding && !adjusting)
                                 runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))
                                 with(runner) { draw(t, x, high, low) }

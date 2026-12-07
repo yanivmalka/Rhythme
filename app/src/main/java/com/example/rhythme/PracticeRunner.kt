@@ -174,9 +174,14 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     private val mate: PracticeRunner by lazy { PracticeRunner(rnd, isMate = true) }
     // The stage show of auto mode (StageShow.kt): off the waves, across the whole width
     private val show = StageShow(rnd)
-    private var showOn = false
-    private var showFrom = 0L          // when the show (and the quiet "now" line) began or ended
+    private var showOn = false         // the first man is on the stage
+    private var mateOnStage = false    // the mate is on the stage
+    private var segmentEnd = 0L        // when the cast changes again (who is on the stage, who on the waves)
+    private var quietOn = false        // auto mode: the "now" line is faint
+    private var quietFrom = 0L
     private var lastGuide: GuideAnchor? = null
+    /** The metronome's clicks: the stage show keeps time with them (set every frame by the screen). */
+    var beat: BeatTicks? = null
     private var lag = 0L               // how far behind the first man the mate lives (ms of the timeline)
     private var mateLastNote = Long.MIN_VALUE
     private var visiting = false       // the first man lets his wave carry him to the mate's
@@ -458,6 +463,9 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         styleLeft = 0
         auto = false
         showOn = false
+        mateOnStage = false
+        quietOn = false
+        show.clear()
         lastUserAt = t
         lastAutoNote = Long.MIN_VALUE
         autoReleaseAt = 0L
@@ -627,13 +635,8 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         if (!enabled || guide == null) {
             if (!enabled) lastUserAt = now // the few seconds count from when it resumes
             auto = false
-            val wasShowing = showOn
-            if (wasShowing) { // off the stage: down where he is, then on with the waves
-                val (at, level) = where(now)
-                endShow(now)
-                jumpAt = now; fromAt = at; fromLevel = level; fall = true; slip = false; style = null; styleLeft = 0
-                landAt = at.toLong(); landLow = true; runTo = 0L; slipMs = P_SLIP_MS; gesture = null; glideAt = 0L
-            }
+            if (showOn) leadOffStage(now)
+            endShow(now)
             if (gliding()) { // the plane comes down where it is
                 glideAt = 0L
                 style = null
@@ -650,22 +653,22 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
             visiting = false
             meetUntil = 0L
             if (duo) mate.jumpAt = 0L
-            // The stage show begins, from wherever he is (the mate runs in from the left)
-            val p = pose(now)
-            val up = ((1f - p.level) * stageHigh + p.lift / 20f).coerceAtLeast(0f)
-            show.begin(now, fracOf(p.at, now).coerceIn(-0.05f, 1.05f), up, duo, -0.05f)
-            glideAt = 0L
-            style = null
-            styleLeft = 0
-            dancing = false
-            showOn = true
-            showFrom = now
+            quietOn = true
+            quietFrom = now
+            // The stage show begins: everyone on the stage first, from wherever they are
+            recast(now, true, duo)
         }
         if (!auto) return
         lastGuide = guide
-        if (showOn) return // the show keeps its own time (StageShow.kt)
+        if (now >= segmentEnd) planSegment(now)
         val n = guide.nearestNoteStart(now)
         val legato = guide.restMs == 0L
+        if (!showOn) leadOnWaves(now, guide, n, legato) // on the stage he keeps the show's time (StageShow.kt)
+        if (duo && !legato && !mateOnStage) mateTick(now, guide)
+    }
+
+    /** Auto mode, the first man on the waves: a jump onto every note, a plane now and then. */
+    private fun leadOnWaves(now: Long, guide: GuideAnchor, n: Long, legato: Boolean) {
         if (n >= guide.at && now >= n && now - n < 150 && n != lastAutoNote) {
             lastAutoNote = n
             if (legato) {
@@ -684,7 +687,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
                     autoReleaseAt = n + guide.noteMs
                 }
             } else {
-                if (duo && !visiting && lag > guide.cycleMs && rnd.nextFloat() < 0.07f) {
+                if (duo && !mateOnStage && !visiting && lag > guide.cycleMs && rnd.nextFloat() < 0.07f) {
                     visiting = true // this time he stays on his wave and lets it carry him to the mate
                 }
                 if (!visiting) {
@@ -698,8 +701,65 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
             autoStreak++
             if (rnd.nextFloat() < 0.45f || isMilestone(autoStreak)) release(now, 1f, true, autoStreak)
         }
-        if (duo && !legato) mateTick(now, guide)
     }
+
+    /**
+     * Every few seconds of auto mode the cast changes, freely: both on the stage (a game for two),
+     * one on the stage and the other on the waves, or both back on the waves for a while.
+     */
+    private fun planSegment(now: Long) {
+        var lead = showOn
+        var mate = mateOnStage
+        for (tries in 0 until 4) {
+            val r = rnd.nextFloat()
+            if (!duo) { lead = r < 0.7f; mate = false }
+            else when {
+                r < 0.4f -> { lead = true; mate = true }
+                r < 0.6f -> { lead = true; mate = false }
+                r < 0.8f -> { lead = false; mate = true }
+                else -> { lead = false; mate = false }
+            }
+            if (lead != showOn || mate != mateOnStage) break
+        }
+        recast(now, lead, mate)
+    }
+
+    /** Puts [lead] / [mate] on the stage (true) or the waves (false); whoever joins the stage runs in from where he is. */
+    private fun recast(now: Long, lead: Boolean, mate: Boolean) {
+        val m = mate && duo
+        var leadFrom: Pair<Float, Float>? = null
+        var mateFrom: Pair<Float, Float>? = null
+        if (lead && !showOn) {
+            val p = pose(now)
+            leadFrom = fracOf(p.at, now).coerceIn(-0.05f, 1.05f) to ((1f - p.level) * stageHigh + p.lift / 20f).coerceAtLeast(0f)
+            glideAt = 0L
+            style = null
+            styleLeft = 0
+            dancing = false
+            visiting = false
+            gesture = null
+        }
+        if (!lead && showOn) leadOffStage(now)
+        if (m && !mateOnStage) {
+            val p = mate.pose(now - lag)
+            mateFrom = fracOf(p.at, now).coerceIn(-0.05f, 1.05f) to ((1f - p.level) * stageHigh + p.lift / 17f).coerceAtLeast(0f)
+            visiting = false
+        }
+        if (!m && mateOnStage) mate.jumpAt = 0L // back at his dashed line, up onto the next wave
+        showOn = lead
+        mateOnStage = m
+        if (lead || m) show.cast(now, lead, m, leadFrom, mateFrom) else show.clear()
+        segmentEnd = now + rnd.nextLong(6000L, 12000L)
+    }
+
+    /** Off the stage: down where he is, then on with the waves. */
+    private fun leadOffStage(now: Long) {
+        val (at, level) = where(now)
+        showOn = false
+        jumpAt = now; fromAt = at; fromLevel = level; fall = true; slip = false; style = null; styleLeft = 0
+        landAt = at.toLong(); landLow = true; runTo = 0L; slipMs = P_SLIP_MS; gesture = null; glideAt = 0L
+    }
+
 
     /**
      * The mate, living [lag] behind: he jumps on each wave as it passes his dashed line. Now and then
@@ -777,8 +837,8 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
      */
     fun carry(now: Long, leftEdge: Double, guide: GuideAnchor?) {
         lag = ((now - leftEdge) * (1f - MATE_LINE)).toLong()
+        if (auto && duo && !mateOnStage) mate.carry(now - lag, leftEdge, guide)
         if (showOn) return
-        if (auto && duo) mate.carry(now - lag, leftEdge, guide)
         if (stage != RunnerStage.PLAY || dancing || gliding()) return
         if (visiting) return // carried along on purpose
         if (jumpAt == 0L) {
@@ -853,10 +913,12 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     /** The wave's height above the ground, in man-heights (to turn the stage's heights into levels). */
     private var stageHigh = 1f
 
+    /** Auto mode is over: everyone off the stage, the "now" line comes back. */
     private fun endShow(t: Long) {
-        if (!showOn) return
         showOn = false
-        showFrom = t
+        mateOnStage = false
+        show.clear()
+        if (quietOn) { quietOn = false; quietFrom = t }
     }
 
     /**
@@ -864,8 +926,8 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
      * markers on it), fading in and out over a moment.
      */
     fun quiet(t: Long): Float {
-        val e = (t - showFrom).coerceAtLeast(0L) / 600f
-        return if (showOn) e.coerceIn(0f, 1f) else (1f - e).coerceIn(0f, 1f).let { if (showFrom == 0L) 0f else it }
+        val e = (t - quietFrom).coerceAtLeast(0L) / 600f
+        return if (quietOn) e.coerceIn(0f, 1f) else (1f - e).coerceIn(0f, 1f).let { if (quietFrom == 0L) 0f else it }
     }
 
     private fun pose(now: Long): RunnerPose {
@@ -937,13 +999,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         val foot = Offset(x(p.at), high + (low - high) * p.level - p.lift.dp.toPx())
         val color = if (auto) Hit else Ink
         stageHigh = if (low > high) 1f * ((low - high) / h) else 0f
-        if (showOn) {
-            with(show) { drawShow(now, lastGuide, low, h, Hit, MateViolet) }
-            val lead = Offset(show.leadSx * size.width, low - show.leadUp * h)
-            if (show.leadUp < 1.5f) drawAutoRope(lead, h, now, Gold)
-            return
-        }
-        if (auto && duo) {
+        if (auto && duo && !mateOnStage) {
             // The mate's own "now" line, dashed, and the mate on it (drawn first, behind)
             val lx = x((now - lag).toDouble())
             val dash = 4.dp.toPx()
@@ -954,8 +1010,13 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
             }
             with(mate) { drawMate(now - lag, x, high, low) }
         }
-        drawOne(p, foot, h, color, now)
-        if (auto) drawAutoRope(foot, h, now, Gold)
+        if (showOn || mateOnStage) {
+            // The stage keeps the metronome's time (its clicks), not the waves'
+            val clock = beat?.takeIf { it.pulseMs > 1.0 }?.let { GuideAnchor(it.origin.toLong(), it.pulseMs.toLong(), 0L) } ?: lastGuide
+            with(show) { drawShow(now, clock, low, h, Hit, MateViolet) }
+        }
+        // His color alone tells that he plays by himself (green): no badge
+        if (!showOn) drawOne(p, foot, h, color, now)
     }
 
     /** The mate, in his own time [mt] (behind the first man's). */
@@ -964,7 +1025,6 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         val h = 17.dp.toPx()
         val foot = Offset(x(p.at), high + (low - high) * p.level - p.lift.dp.toPx())
         drawOne(p, foot, h, MateViolet, mt)
-        drawAutoRope(foot, h, mt + 300, MateViolet)
     }
 
     /** One man in his pose, with the ride or trick of a fast tempo (turned round when he faces left). */
@@ -1077,23 +1137,5 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         } else {
             drawFigure(foot, h, color, tilt, arms, legs, headDrop = p.headDrop)
         }
-    }
-
-    /**
-     * Auto mode's sign: a small still badge over his head (a "play" triangle in a circle). It
-     * doesn't move, so the eye isn't pulled to it; his color already tells him apart.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    private fun DrawScope.drawAutoRope(foot: Offset, h: Float, now: Long, color: Color) {
-        val c = foot + Offset(0f, -h * 1.32f)
-        val r = h * 0.2f
-        drawCircle(color, r, c)
-        val tri = Path().apply {
-            moveTo(c.x - r * 0.35f, c.y - r * 0.5f)
-            lineTo(c.x + r * 0.55f, c.y)
-            lineTo(c.x - r * 0.35f, c.y + r * 0.5f)
-            close()
-        }
-        drawPath(tri, Color.White)
     }
 }
