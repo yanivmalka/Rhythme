@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -151,6 +152,9 @@ internal val COMFORT_OCTAVES = -1..0
 /** How far the octave may move by itself (auto change): never to the shrill or the rumbling ends. */
 internal val AUTO_OCTAVE_RANGE = -1..1
 /** What a button press does besides its own job: a soft tap sound and a short buzz (see PlayScreen). */
+/** Taps for a value changed by a slide come at most this often. */
+private const val CHANGE_TICK_GAP_MS = 70L
+
 internal val LocalTap = staticCompositionLocalOf<() -> Unit> { {} }
 
 /** [f], with the press feedback (sound and vibration) first. */
@@ -305,6 +309,7 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private fun setVolume(key: String, v: Int) { volume(key).intValue = v; prefs.edit().putInt(key, v).apply() }
     private val scaleState = mutableStateOf(enumOr(prefs.getString("scale", null), Scale.NONE))
     private val touch = mutableStateOf(enumOr(prefs.getString("touch_sound", null), TouchSound.BELL))
+    private val noRestState = mutableStateOf(prefs.getBoolean("no_rest", false))
     private val rest = mutableStateOf(NoteLength.entries.firstOrNull { it.name == prefs.getString("rest", null) })
 
     var soundMode: SoundMode get() = soundModeState.value; set(v) { soundModeState.value = v; prefs.edit().putString("sound_mode", v.name).apply() }
@@ -408,6 +413,8 @@ class PlaySettings(private val prefs: SharedPreferences) {
     var touchSound: TouchSound get() = touch.value; set(v) { touch.value = v; prefs.edit().putString("touch_sound", v.name).apply() }
     /** Rest between notes; null = as long as the note itself. */
     var restNote: NoteLength? get() = rest.value; set(v) { rest.value = v; prefs.edit().putString("rest", v?.name).apply() }
+    /** No rest at all: the notes follow one another without a pause (legato), like a melody. */
+    var noRest: Boolean get() = noRestState.value; set(v) { noRestState.value = v; prefs.edit().putBoolean("no_rest", v).apply() }
 
     private companion object {
         inline fun <reified T : Enum<T>> enumOr(saved: String?, default: T): T =
@@ -448,6 +455,7 @@ fun RhythmPlayScreen(
     var demoMode by settings::demoMode
     var restChoice by settings::restNote
     val restNote = restChoice ?: targetNote // by default a rest lasts as long as the note
+    var noRest by settings::noRest
 
     // Transport and tempo: controls move pendingBpm; the beat follows playBpm once it settles
     var isPlaying by remember { mutableStateOf(false) }
@@ -461,6 +469,7 @@ fun RhythmPlayScreen(
     // The aids (light, pulse, metronome, vibration, sound) can fade as the player locks in
     val fader = remember { AidFader() }
     val runner = remember { PracticeRunner() } // the running man on the graph, when it is on
+    val runnerClock = remember { mutableLongStateOf(0L) } // his own clock: he moves about while the graph stands still
     val musicLevel = remember { MusicLevel() } // how rich the melody may be (Melody.kt)
     // When to let go: a ring shrinks onto a target inside the pad; its band starts wide and narrows
     // as the player gets it right (ReleaseRing.kt)
@@ -549,7 +558,7 @@ fun RhythmPlayScreen(
     val targetMs = targetNote.durationMs(playBpm)
     val sliderSign by rememberUpdatedState(if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f)
     val currentTargetMs by rememberUpdatedState(targetMs)
-    val restMs = restNote.durationMs(playBpm)
+    val restMs = if (noRest) 0L else restNote.durationMs(playBpm)
     val currentRestMs by rememberUpdatedState(restMs)
 
     /** New stretch of the guide from [a].at on; anything planned after that moment is dropped. */
@@ -611,7 +620,11 @@ fun RhythmPlayScreen(
     var micGranted by remember { mutableStateOf(micAllowed()) }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         micGranted = ok
-        if (!ok) settings.micInput = false
+        if (!ok) {
+            settings.micInput = false
+            // Refused (maybe for good, long ago): the dialog may not even show again, so say where to allow it
+            android.widget.Toast.makeText(context, R.string.mic_denied, android.widget.Toast.LENGTH_LONG).show()
+        }
     }
     DisposableEffect(Unit) {
         BackgroundPlayback.stopper = { stopPlaying() }
@@ -629,6 +642,7 @@ fun RhythmPlayScreen(
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     screenOn = true
+                    micGranted = micAllowed() // it may have been allowed in the phone's settings meanwhile
                     if (BackgroundPlayback.active) BackgroundPlayback.stop(context)
                 }
                 Lifecycle.Event.ON_STOP -> if (!BackgroundPlayback.active) { // everything stops, the graph too
@@ -754,7 +768,7 @@ fun RhythmPlayScreen(
     val adjustFrom = remember { longArrayOf(0L, 0L) } // tempo and note length when the drag began
     /** The note and rest as set right now (not as of the last composition). */
     fun liveNoteMs() = (lesson?.targetNoteLength ?: settings.freeNote).durationMs(playBpm)
-    fun liveRestMs() = (settings.restNote ?: lesson?.targetNoteLength ?: settings.freeNote).durationMs(playBpm)
+    fun liveRestMs() = if (settings.noRest) 0L else (settings.restNote ?: lesson?.targetNoteLength ?: settings.freeNote).durationMs(playBpm)
     // What the guide was last set up for, so one change starts over once only
     val rhythmSetup = remember { arrayOf<Any>(listOf(playBpm.toLong(), targetMs, restMs, timeSignature)) }
     fun clearScore() {
@@ -972,6 +986,18 @@ fun RhythmPlayScreen(
         }
     }
 
+    // With no music the graph stands still, but the running man doesn't: he goes to the edge and
+    // waits there (until he sits down, after a while)
+    LaunchedEffect(settings.practiceRunner, isPlaying, screenOn) {
+        if (!settings.practiceRunner || isPlaying || !screenOn) return@LaunchedEffect
+        delay(16)
+        while (!runner.settled) {
+            withFrameMillis { }
+            runnerClock.longValue = SystemClock.uptimeMillis()
+        }
+        runnerClock.longValue = SystemClock.uptimeMillis()
+    }
+
     // Hold feedback: within each cycle the tone starts soft and swells, then starts over
     LaunchedEffect(isHolding) {
         var lap = 0
@@ -1055,7 +1081,7 @@ fun RhythmPlayScreen(
                 val noteMs = g.noteMs
                 if (adjusting) continue // the pad is being used as a joystick: the guide is silent meanwhile
                 // Optional, in both modes: a sound where the guide's note ends and its rest begins
-                if (systemSoundOn() && settings.restSound) scope.launch {
+                if (systemSoundOn() && settings.restSound && g.restMs > 0) scope.launch {
                     delay(noteMs)
                     if (isPlaying && !adjusting) audioManager.playRestCue(settings.restPitch, volumeGain(settings.restVolume) * fader.level(Aid.SOUND), autoHz = settings.baseHz)
                 }
@@ -1342,7 +1368,22 @@ fun RhythmPlayScreen(
         onDispose {
             mic?.stop()
             micRef[0] = null
-            if (micHolding) { micHolding = false; isHolding = false }
+            if (micHolding) {
+                // The microphone went off mid-sound: that sound isn't a note (left open, it was
+                // painted on the graph as one endless press)
+                micHolding = false
+                isHolding = false
+                if (presses.isNotEmpty() && presses.last().to == null) presses.removeAt(presses.lastIndex)
+                audioManager.stopTone()
+                audioManager.stopTone2()
+                hapticManager.endHold()
+            }
+        }
+    }
+    // Nothing held: no press may stay open on the graph (it would show as one endless yellow press)
+    LaunchedEffect(isHolding) {
+        if (!isHolding) {
+            for (i in presses.indices.reversed()) if (presses[i].to == null) presses.removeAt(i)
         }
     }
     LaunchedEffect(settings.micSensitivity) { micRef[0]?.sensitivityDb = settings.micSensitivity.toFloat() }
@@ -1354,6 +1395,15 @@ fun RhythmPlayScreen(
             if (settings.soundEnabled) audioManager.playTap()
             if (settings.vibrationEnabled) hapticManager.vibrate(12, 90)
         }
+    }
+    // A tempo or note value changed by a slide (pad joystick, tempo slider, graph): the same tap
+    // as the buttons, one per step (not faster than a tap can be told apart)
+    val lastChangeTick = remember { longArrayOf(0L) }
+    fun changeTick() {
+        val t = SystemClock.uptimeMillis()
+        if (t - lastChangeTick[0] < CHANGE_TICK_GAP_MS) return
+        lastChangeTick[0] = t
+        tapFeedback()
     }
     CompositionLocalProvider(LocalTap provides tapFeedback) {
     Box(Modifier.fillMaxSize()) {
@@ -1466,6 +1516,10 @@ fun RhythmPlayScreen(
                         },
                         menu = {
                             Text(stringResource(R.string.mic_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (settings.micInput && !micGranted) {
+                                Text(stringResource(R.string.mic_denied), fontSize = 13.sp, color = Miss, modifier = Modifier.padding(top = 4.dp))
+                            }
+                            MicLevelMeter(micRef, settings.micSensitivity, active = micActive)
                             Text(stringResource(R.string.mic_sensitivity), fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
                             Slider(
                                 value = (36 - settings.micSensitivity).toFloat(), // right = more sensitive
@@ -1532,6 +1586,7 @@ fun RhythmPlayScreen(
                                     if (it != playBpm || it != pendingBpm) {
                                         pendingBpm = it
                                         playBpm = it
+                                        changeTick()
                                         adjustMoved()
                                     }
                                 },
@@ -1734,14 +1789,20 @@ fun RhythmPlayScreen(
                             .background(Ink.copy(alpha = 0.4f))
                     )
                     RestChip(
-                        selected = restChoice, open = restOpen, onClick = withTap { restOpen = !restOpen },
+                        selected = restChoice, noRest = noRest, open = restOpen, onClick = withTap { restOpen = !restOpen },
                         // Drag sideways on it: the rest (the silence between notes) gets longer or shorter,
                         // with the music waiting meanwhile, as on the pad's joystick
                         onDragStart = { beginAdjust() },
                         onDragStep = { dir ->
-                            val options = listOf<NoteLength?>(null) + NoteLength.entries.filter { timeSignature.fits(it) }
-                            val i = options.indexOf(restChoice).coerceAtLeast(0)
-                            options.getOrNull(i + dir)?.let { if (it != restChoice) { restChoice = it; adjustMoved() } }
+                            // "No rest" first, then "=", then the rests (the shortest first)
+                            val options = listOf<NoteLength?>(null, null) + NoteLength.entries.filter { timeSignature.fits(it) }
+                            val i = if (noRest) 0 else if (restChoice == null) 1 else options.indexOf(restChoice)
+                            val j = (i + dir).coerceIn(0, options.lastIndex)
+                            if (j != i) {
+                                noRest = j == 0
+                                if (j > 0) restChoice = options[j]
+                                adjustMoved()
+                            }
                         },
                         onDragEnd = { adjustDone() },
                         sign = sliderSign
@@ -1750,8 +1811,10 @@ fun RhythmPlayScreen(
                 if (restOpen) {
                     RestPicker(
                         selected = restChoice,
+                        noRest = noRest,
                         timeSignature = timeSignature,
-                        onSelect = { restChoice = it; restOpen = false },
+                        onSelect = { noRest = false; restChoice = it; restOpen = false },
+                        onNoRest = { noRest = true; restOpen = false },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp)
@@ -1800,6 +1863,7 @@ fun RhythmPlayScreen(
                                         freeNote = next
                                         lastResult = null
                                         history.clear()
+                                        changeTick()
                                         adjustMoved()
                                     }
                                     // Jump to the next/previous tempo mark and apply it at once (beat + vibration follow live)
@@ -1808,6 +1872,7 @@ fun RhythmPlayScreen(
                                         if (next != pendingBpm) {
                                             pendingBpm = next
                                             playBpm = next
+                                            changeTick()
                                             adjustMoved()
                                         }
                                     }
@@ -1995,9 +2060,9 @@ fun RhythmPlayScreen(
                         }
                     }
 
-                    // Main circle: fixed size, never moves. With the light on, the hold fills it from the
-                    // bottom on the same cycle as the ring: it grows brighter as it rises, and once full it
-                    // starts over in the next lap's shade.
+                    // Main circle: fixed size, never moves. With the light on, the hold fills it like a
+                    // clock's hand from the centre on the same cycle as the ring: it grows brighter as it
+                    // turns, and once full it starts over in the next lap's shade.
                     Box(
                         modifier = Modifier
                             .size(240.dp)
@@ -2019,9 +2084,22 @@ fun RhythmPlayScreen(
                                     val look = lapLook((now() - startTime).toFloat() / targetMs, FillBlue)
                                     val below = look.under ?: PadBlue
                                     if (look.under != null) drawRect(below)
-                                    val top = size.height * (1f - look.fraction)
+                                    // Fills like a clock's hand from the centre, clockwise from 12: a quarter,
+                                    // a half, three quarters, full (with the ring around it)
                                     val glow = (if (demoMode) 1f else 0.35f + 0.65f * look.fraction) * lightLevel // dim to bright, like the tone
-                                    drawRect(lerp(below, look.fill, glow), topLeft = Offset(0f, top), size = Size(size.width, size.height - top))
+                                    drawArc(
+                                        color = lerp(below, look.fill, glow),
+                                        startAngle = -90f, sweepAngle = 360f * look.fraction.coerceIn(0f, 1f), useCenter = true,
+                                        topLeft = Offset.Zero, size = size
+                                    )
+                                    // Faint marks at the quarters, so a quarter, a half and three quarters can be seen
+                                    val c = center
+                                    val r = size.minDimension / 2
+                                    for (q in 0 until 4) {
+                                        val ang = Math.toRadians(-90.0 + 90.0 * q)
+                                        val dir = Offset(kotlin.math.cos(ang).toFloat(), kotlin.math.sin(ang).toFloat())
+                                        drawLine(Color.White.copy(alpha = 0.18f * lightLevel), c + dir * (r * 0.82f), c + dir * r, strokeWidth = 2.dp.toPx())
+                                    }
                                 }
                                 val f = flash.value
                                 if (f > 0f) drawRect(Color.White.copy(alpha = 0.55f * f * flashLevel)) // demo: a note starts
@@ -2140,6 +2218,8 @@ fun RhythmPlayScreen(
                             guideMarker = demoMode,   // imitate: the app's finger too, in violet
                             overlay = if (!settings.practiceRunner) null else { x, high, low ->
                                 val t = now()
+                                runnerClock.longValue // redrawn by his own clock too
+                                runner.stage(SystemClock.uptimeMillis(), t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, isPlaying, guideAt(t))
                                 // Only listening: after a few seconds he plays by himself (and his mate joins, if on)
                                 runner.duo = settings.runnerPair
                                 runner.autoTick(t, guideAt(t), enabled = isPlaying && !isHolding && !adjusting)
@@ -2193,6 +2273,7 @@ fun RhythmPlayScreen(
                                                     if (v != playBpm) {
                                                         pendingBpm = v
                                                         playBpm = v
+                                                        changeTick()
                                                         adjustMoved()
                                                     }
                                                 } else if (axis == 2 && lesson == null) {
@@ -2204,6 +2285,7 @@ fun RhythmPlayScreen(
                                                         noteAcc -= dir * noteStepPx
                                                         options.getOrNull(options.indexOf(freeNote) + dir)?.let {
                                                             freeNote = it
+                                                            changeTick()
                                                             adjustMoved()
                                                         }
                                                     }
@@ -2733,8 +2815,10 @@ private fun lapLook(progress: Float, neutral: Color): LapLook {
 @Composable
 private fun RestPicker(
     selected: NoteLength?,
+    noRest: Boolean,
     timeSignature: TimeSignature,
     onSelect: (NoteLength?) -> Unit,
+    onNoRest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
@@ -2744,11 +2828,15 @@ private fun RestPicker(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(end = 8.dp)
         )
-        PickerChip(selected == null, stringResource(R.string.rest_equal), onClick = withTap { onSelect(null) }) { color ->
+        // No rest at all: the notes run into each other, like a melody
+        PickerChip(noRest, stringResource(R.string.rest_none), onClick = withTap { onNoRest() }) { color ->
+            Text("0", color = color, fontSize = 20.sp)
+        }
+        PickerChip(!noRest && selected == null, stringResource(R.string.rest_equal), onClick = withTap { onSelect(null) }) { color ->
             Text("=", color = color, fontSize = 22.sp)
         }
         NoteLength.entries.filter { timeSignature.fits(it) }.forEach { note ->
-            PickerChip(note == selected, stringResource(R.string.rest_of, stringResource(note.nameRes)), onClick = withTap { onSelect(note) }) { color ->
+            PickerChip(!noRest && note == selected, stringResource(R.string.rest_of, stringResource(note.nameRes)), onClick = withTap { onSelect(note) }) { color ->
                 RestGlyph(note, color, height = 26.dp)
             }
         }
@@ -2785,7 +2873,7 @@ private fun PickerChip(isSelected: Boolean, name: String, onClick: () -> Unit, c
  */
 @Composable
 private fun RestChip(
-    selected: NoteLength?, open: Boolean, onClick: () -> Unit,
+    selected: NoteLength?, noRest: Boolean, open: Boolean, onClick: () -> Unit,
     onDragStart: () -> Unit = {}, onDragStep: (Int) -> Unit = {}, onDragEnd: () -> Unit = {}, sign: Float = 1f
 ) {
     val name = stringResource(R.string.rest_label)
@@ -2824,7 +2912,8 @@ private fun RestChip(
             .semantics { contentDescription = name },
         contentAlignment = Alignment.Center
     ) {
-        if (selected == null) Text("=", color = Ink, fontSize = 22.sp)
+        if (noRest) Text("0", color = Ink, fontSize = 20.sp)
+        else if (selected == null) Text("=", color = Ink, fontSize = 22.sp)
         else RestGlyph(selected, Ink, height = 28.dp)
         Icon(
             if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
@@ -3413,6 +3502,60 @@ private fun TempoSliderPopup(
                     modifier = Modifier.padding(top = 6.dp)
                 )
             }
+        }
+    }
+}
+
+/**
+ * What the microphone hears right now, as a bar: past the gold mark a sound counts as a press.
+ * Lets the player see that the microphone listens, and set the sensitivity by it.
+ */
+@Composable
+private fun MicLevelMeter(micRef: Array<MicInput?>, sensitivity: Int, active: Boolean) {
+    var level by remember { mutableFloatStateOf(0f) }
+    var mark by remember { mutableFloatStateOf(0f) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(active) {
+        while (active) {
+            val m = micRef[0]
+            if (m != null) {
+                // -90 dB .. -10 dB across the bar
+                fun share(db: Float) = ((db + 90f) / 80f).coerceIn(0f, 1f)
+                level = share(m.levelDb)
+                mark = share(m.floorLevelDb + sensitivity)
+                failed = m.failed
+            }
+            delay(60)
+        }
+        level = 0f
+    }
+    Column(Modifier.padding(top = 6.dp)) {
+        Text(
+            stringResource(if (!active) R.string.mic_level_off else if (failed) R.string.mic_failed else R.string.mic_level),
+            fontSize = 13.sp,
+            color = if (failed) Miss else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Box(
+            Modifier
+                .padding(top = 4.dp)
+                .fillMaxWidth()
+                .height(10.dp)
+                .background(Ink.copy(alpha = 0.1f), RoundedCornerShape(5.dp))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(level)
+                    .fillMaxHeight()
+                    .background(if (level >= mark && active) ReleaseGreen else Ink.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
+            )
+            if (active) Box(
+                Modifier
+                    .fillMaxWidth(mark)
+                    .fillMaxHeight()
+                    .wrapContentWidth(Alignment.End)
+                    .width(2.dp)
+                    .background(StarGold)
+            )
         }
     }
 }

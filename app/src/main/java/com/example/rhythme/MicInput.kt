@@ -30,6 +30,14 @@ class MicInput(
     private val onEnd: (Long, Double?) -> Unit
 ) {
     @Volatile var sensitivityDb = 14f
+    /** The level heard now and the room's quiet (dB), for the level meter in the menu. */
+    @Volatile var levelDb = -90f
+        private set
+    @Volatile var floorLevelDb = -60f
+        private set
+    /** The microphone could not be opened or stopped giving sound. */
+    @Volatile var failed = false
+        private set
     @Volatile private var running = false
     private var thread: Thread? = null
     private val main = Handler(Looper.getMainLooper())
@@ -53,21 +61,25 @@ class MicInput(
         val rate = 44100
         val hop = 512 // ~12 ms per step: fine enough for the start of a sixteenth
         val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val rec = try {
-            AudioRecord(MediaRecorder.AudioSource.UNPROCESSED.takeIf { android.os.Build.VERSION.SDK_INT >= 24 } ?: MediaRecorder.AudioSource.MIC,
-                rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, hop * 8))
-                .takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-                ?: AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, hop * 8))
-        } catch (e: Exception) {
-            Log.e("RhythmeMic", "Microphone unavailable", e)
-            running = false
-            return
+        // VOICE_RECOGNITION: little processing (no noise suppression eating the notes) and, unlike
+        // UNPROCESSED, every phone has it: some open UNPROCESSED without complaint and then give silence
+        val rec = listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC).firstNotNullOfOrNull { src ->
+            try {
+                AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, hop * 8))
+                    .let { r -> if (r.state == AudioRecord.STATE_INITIALIZED) r else { r.release(); null } }
+            } catch (e: Exception) {
+                Log.e("RhythmeMic", "Microphone source $src unavailable", e)
+                null
+            }
         }
-        if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); running = false; return }
+        if (rec == null) { failed = true; running = false; return }
         rec.startRecording()
         val buf = ShortArray(hop)
         val window = FloatArray(2048) // the last ~46 ms, for the pitch
-        var floorDb = -60.0
+        var floorDb = 0.0
+        var calibrating = CALIBRATE_STEPS // the first moments only learn the room's quiet
+        var onSteps = 0
+        var errors = 0
         var on = false
         var aboveSteps = 0
         var belowSteps = 0
@@ -77,7 +89,12 @@ class MicInput(
         try {
             while (running) {
                 val n = rec.read(buf, 0, hop)
-                if (n <= 0) continue
+                if (n <= 0) {
+                    if (n < 0 && ++errors > 50) { failed = true; break } // the microphone is gone
+                    Thread.sleep(10)
+                    continue
+                }
+                errors = 0
                 val now = SystemClock.uptimeMillis() - latency
                 System.arraycopy(window, n, window, 0, window.size - n)
                 var sum = 0.0
@@ -87,11 +104,20 @@ class MicInput(
                     sum += v * v
                 }
                 val db = 10 * log10(sum / n + 1e-12)
+                levelDb = db.toFloat()
                 val sens = sensitivityDb
+                if (calibrating > 0) {
+                    floorDb = if (calibrating == CALIBRATE_STEPS) db else floorDb + (db - floorDb) * 0.2
+                    calibrating--
+                    floorLevelDb = floorDb.toFloat()
+                    continue
+                }
+                floorLevelDb = floorDb.toFloat()
                 if (!on) {
                     if (db > floorDb + sens) {
                         if (++aboveSteps >= 2) { // two steps in a row: a sound, not a click of noise
                             on = true
+                            onSteps = 0
                             belowSteps = 0
                             startAt = now - latency // it began one step ago
                             pitches.clear()
@@ -103,8 +129,13 @@ class MicInput(
                     }
                 } else {
                     pitchOf(window, rate)?.let { pitches.add(it) }
-                    if (db < floorDb + sens * 0.5) {
-                        if (++belowSteps >= 4) { // ~50 ms of quiet: it has ended
+                    onSteps++
+                    // A "sound" that never ends is the room (a fan, the app's own music from the
+                    // speaker): it was taken for a note. Let it go and learn it as the new quiet.
+                    val stuck = onSteps * hop * 1000L / rate > MAX_SOUND_MS
+                    if (stuck) floorDb = db
+                    if (stuck || db < floorDb + sens * 0.5) {
+                        if (stuck || ++belowSteps >= 4) { // ~50 ms of quiet: it has ended
                             on = false
                             aboveSteps = 0
                             val endAt = now - belowSteps * latency
@@ -125,6 +156,10 @@ class MicInput(
     }
 
     companion object {
+        /** About 0.3 s of listening to the room before anything counts. */
+        private const val CALIBRATE_STEPS = 25
+        /** No sung or played note lasts this long: past it, the "sound" is the room. */
+        private const val MAX_SOUND_MS = 6000L
         /**
          * The pitch of [x] (autocorrelation with the YIN normalization), 70..1200 Hz, or null when the
          * sound has no clear pitch.

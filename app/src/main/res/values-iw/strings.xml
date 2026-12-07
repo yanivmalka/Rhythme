@@ -353,4 +353,9 @@
     <string name="mic_pitch_high">♪ גבוה ב-%1$d סנט</string>
     <string name="mic_pitch_low">♪ נמוך ב-%1$d סנט</string>
     <string name="sd_staff">חמשה</string>
+    <string name="rest_none">בלי הפסקה: התווים באים זה אחר זה</string>
+    <string name="mic_denied">אין הרשאה למיקרופון. אפשר לאשר אותה בהגדרות הטלפון: אפליקציות ← Rhythme ← הרשאות.</string>
+    <string name="mic_level">מה שהמיקרופון שומע (מעבר לסימן הזהוב זה נחשב תו):</string>
+    <string name="mic_level_off">המיקרופון כבוי. הקשה על הסמל מדליקה אותו.</string>
+    <string name="mic_failed">לא הצלחתי לפתוח את המיקרופון. אולי אפליקציה אחרת משתמשת בו.</string>
 </resources>

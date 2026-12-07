@@ -357,4 +357,9 @@
     <string name="mic_pitch_high">♪ %1$d cents high</string>
     <string name="mic_pitch_low">♪ %1$d cents low</string>
     <string name="sd_staff">Staff</string>
+    <string name="rest_none">No rest: the notes follow one another</string>
+    <string name="mic_denied">No permission for the microphone. Allow it in the phone\'s settings: Apps → Rhythme → Permissions.</string>
+    <string name="mic_level">What the microphone hears (past the gold mark it counts as a note):</string>
+    <string name="mic_level_off">The microphone is off. Tap the icon to turn it on.</string>
+    <string name="mic_failed">The microphone could not be opened. Another app may be using it.</string>
 </resources>
