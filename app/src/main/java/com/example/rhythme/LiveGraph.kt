@@ -77,7 +77,10 @@ fun LiveGraph(
     /** A marker on the "now" line that moves like the player's finger: down on the wave while pressing. */
     myMarker: Boolean = false,
     /** A second marker, in another color, that moves like the app's own finger playing the guide. */
-    guideMarker: Boolean = false
+    guideMarker: Boolean = false,
+    /** The note's length and the allowed error (± share): the press being held is colored by them as it goes. */
+    holdTargetMs: Long = 0L,
+    holdWindow: Float = 0.13f
 ) {
     Canvas(modifier) {
         val w = size.width
@@ -190,8 +193,17 @@ fun LiveGraph(
             if (to <= from) continue
             val xa = x(from)
             val xb = x(to)
+            // Still held: green in the release band, red once past it (not only when let go)
+            val live = if (p.to == null && holdTargetMs > 0) {
+                val r = ((t0 - p.from) / holdTargetMs).toFloat()
+                when {
+                    r > 1f + holdWindow -> com.example.rhythme.ui.theme.Miss
+                    r >= 1f - holdWindow -> com.example.rhythme.ui.theme.Hit
+                    else -> FillBlue
+                }
+            } else FillBlue
             drawRect(
-                (p.ratio?.let { scoreColor(it) } ?: FillBlue).copy(alpha = 0.7f),
+                (p.ratio?.let { scoreColor(it) } ?: live).copy(alpha = 0.7f),
                 topLeft = Offset(minOf(xa, xb), high),
                 size = Size(abs(xb - xa), low - high)
             )

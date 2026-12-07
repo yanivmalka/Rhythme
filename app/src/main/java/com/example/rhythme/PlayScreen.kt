@@ -2001,7 +2001,7 @@ fun RhythmPlayScreen(
                                 }
                             }
                             isHolding -> {
-                                val look = lapLook((t - startTime).toFloat() / targetMs, RingBlue)
+                                val look = lapLook((t - startTime).toFloat() / targetMs, RingBlue, releaseCoach.window)
                                 under = look.under
                                 color = look.fill
                                 sweep = look.fraction
@@ -2081,7 +2081,7 @@ fun RhythmPlayScreen(
                                     val shade = if (lap % 2 == 0) FillBlue else lapShade(FillBlue)
                                     drawRect(lerp(PadBlue, shade, (0.55f + 0.45f * pop) * lightLevel))
                                 } else if (lightOn() && isHolding && lightStage < 2) {
-                                    val look = lapLook((now() - startTime).toFloat() / targetMs, FillBlue)
+                                    val look = lapLook((now() - startTime).toFloat() / targetMs, FillBlue, releaseCoach.window)
                                     val below = look.under ?: PadBlue
                                     if (look.under != null) drawRect(below)
                                     // Fills like a clock's hand from the centre, clockwise from 12: a quarter,
@@ -2207,6 +2207,9 @@ fun RhythmPlayScreen(
                             now = now,
                             anchors = anchors,
                             presses = presses,
+                            // The press being held turns green in the release band and red once past it
+                            holdTargetMs = targetMs,
+                            holdWindow = releaseCoach.window,
                             beats = if (adjusting) BeatTicks(0.0, pulseMs, timeSignature.pulsesPerBar) else beatTicks,
                             // Changing: the width stays as it was when the drag began, so the new rhythm
                             // visibly grows or shrinks (at least one note and rest always fit)
@@ -2798,14 +2801,21 @@ private class LapLook(val under: Color?, val fill: Color, val fraction: Float)
  * First lap: [neutral] filling up, green in the release window. Past the target every lap
  * starts over, painting a shade of the lap before (green just after the target, then red).
  */
-private fun lapLook(progress: Float, neutral: Color): LapLook {
+private fun lapLook(progress: Float, neutral: Color, window: Float = GOOD_WINDOW): LapLook {
     val state = when {
-        progress > 1f + GOOD_WINDOW -> OverRed
-        progress >= 1f - GOOD_WINDOW -> ReleaseGreen
+        progress > 1f + window -> OverRed
+        progress >= 1f - window -> ReleaseGreen
         else -> neutral
     }
     val laps = if (progress > 1f) progress.toInt() else 0 // completed laps beyond the first fill
     if (laps == 0) return LapLook(null, state, progress.coerceIn(0f, 1f))
+    // Held past the target and its allowed error: red at once, and red it stays (lap after lap
+    // in two shades of red), not a new color that could pass for "fine"
+    if (state == OverRed) {
+        val dark = laps % 2 == 1
+        val shade = lapShade(OverRed)
+        return LapLook(if (dark) OverRed else shade, if (dark) shade else OverRed, progress - laps)
+    }
     var under = state
     repeat(laps - 1) { under = lapShade(under) }
     return LapLook(under, lapShade(under), progress - laps)

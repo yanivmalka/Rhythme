@@ -83,12 +83,12 @@ private val MateViolet = Color(0xFF9B7BFF)
 internal enum class Style { PLANE, BIKE, POGO, BALL, FLICFLAC, FLIP }
 
 /** Where he is in the music: on the waves, waiting off them at the left edge, or running to meet them. */
-private enum class Stage { PLAY, IDLE, APPROACH }
+private enum class RunnerStage { PLAY, IDLE, APPROACH }
 
 /** Dance moves on a wave with no rests (slow and medium tempos), a few notes each. */
-private enum class Move { STEP, BOUNCE, SWAY, STOMP, HOP, WAVE, TURN }
+private enum class DanceMove { STEP, BOUNCE, SWAY, STOMP, HOP, WAVE, TURN }
 /** ...and the tricks of a fast tempo. */
-private enum class Trick { FLIP, CARTWHEEL, SPIN, POGO, BALL, HANDSTAND }
+private enum class DanceTrick { FLIP, CARTWHEEL, SPIN, POGO, BALL, HANDSTAND }
 
 /** [flight]: how far through a jump (0..1), or -1 when on his feet. */
 /** [spin]: a turn of the whole body about its middle (flips, handstands), in degrees; [facing]: -1 = to the left. */
@@ -181,7 +181,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     private var handAt = 0.0           // flic-flac: where his hands come down
 
     // Off the waves (waiting at the edge, running to the "now" line): where he is on the screen
-    private var stage = Stage.PLAY
+    private var stage = RunnerStage.PLAY
     private var span = 4000.0          // ms of the timeline from the left edge to the "now" line
     private var sx = GRAPH_NOW_AT      // share of the graph's width
     private var sLevel = 1f
@@ -207,8 +207,8 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     private var dancing = false
     private var danceLag = 0.0         // how far left of the line he was when the dance began (he trots back)
     private var danceSince = 0L
-    private var danceOrder = Move.entries.shuffled(rnd)
-    private var trickOrder = Trick.entries.shuffled(rnd)
+    private var danceOrder = DanceMove.entries.shuffled(rnd)
+    private var trickOrder = DanceTrick.entries.shuffled(rnd)
 
     // The paper plane of auto mode, gliding over the graph
     private var glideAt = 0L
@@ -232,14 +232,14 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     fun stage(real: Long, now: Long, leftEdge: Double, playing: Boolean, guide: GuideAnchor?) {
         span = (now - leftEdge).coerceAtLeast(1.0)
         if (guide != null) noteMs = guide.noteMs
-        if (!playing && stage != Stage.IDLE) {
+        if (!playing && stage != RunnerStage.IDLE) {
             // The music stopped: off the wave and to the left edge
             val p = pose(now)
             sx = fracOf(p.at, now).coerceIn(-0.1f, 1.1f)
             fromSx = sx
             fromSLevel = p.level.coerceIn(-0.5f, 1f)
             sLevel = fromSLevel
-            stage = Stage.IDLE
+            stage = RunnerStage.IDLE
             stageAt = real
             idleMove = null
             idleNextAt = 0L
@@ -250,9 +250,9 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
             glideAt = 0L
             dancing = false
             gesture = null
-        } else if (playing && stage == Stage.IDLE) {
+        } else if (playing && stage == RunnerStage.IDLE) {
             // The music starts: he runs to the "now" line, to get there just as a note does
-            stage = Stage.APPROACH
+            stage = RunnerStage.APPROACH
             stageAt = real
             fromSx = sx
             fromSLevel = 1f
@@ -263,32 +263,32 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
             approachMs = (meet - real - 40).coerceIn(250L, 2500L)
         }
         when (stage) {
-            Stage.IDLE -> idleTick(real)
-            Stage.APPROACH -> if (real - stageAt >= approachMs) {
+            RunnerStage.IDLE -> idleTick(real)
+            RunnerStage.APPROACH -> if (real - stageAt >= approachMs) {
                 // At the line, on the ground: a press now jumps him onto the wave; without one he climbs it
-                stage = Stage.PLAY
+                stage = RunnerStage.PLAY
                 jumpAt = 0L
                 gesture = null
                 sx = GRAPH_NOW_AT
             } else approachTick(real)
-            Stage.PLAY -> {}
+            RunnerStage.PLAY -> {}
         }
         // A wave with no rests: dancing (once he is up on it)
-        danceGuide = guide?.takeIf { it.restMs == 0L && stage == Stage.PLAY }
+        danceGuide = guide?.takeIf { it.restMs == 0L && stage == RunnerStage.PLAY }
         val dancingNow = danceGuide != null && jumpAt != 0L && !busy(now) && !gliding()
         if (dancingNow && !dancing) {
             val b = pose(now)
             danceLag = (now - b.at).coerceIn(0.0, span)
             danceSince = now
-            danceOrder = Move.entries.shuffled(rnd)
-            trickOrder = Trick.entries.shuffled(rnd)
+            danceOrder = DanceMove.entries.shuffled(rnd)
+            trickOrder = DanceTrick.entries.shuffled(rnd)
         }
         dancing = dancingNow
         if (dancing) danceGuide?.let { g ->
             val fast = g.cycleMs <= FAST_CYCLE_MS
             style = if (!fast) null else when (trickAt(now, g)) {
-                Trick.POGO -> Style.POGO
-                Trick.BALL -> Style.BALL
+                DanceTrick.POGO -> Style.POGO
+                DanceTrick.BALL -> Style.BALL
                 else -> null
             }
         }
@@ -381,11 +381,11 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         lastEventAt = t
     }
 
-    private fun moveAt(now: Long, g: GuideAnchor): Move {
+    private fun moveAt(now: Long, g: GuideAnchor): DanceMove {
         val k = ((now - g.at).coerceAtLeast(0L) / g.cycleMs)
         return danceOrder[((k / 4) % danceOrder.size).toInt()]
     }
-    private fun trickAt(now: Long, g: GuideAnchor): Trick {
+    private fun trickAt(now: Long, g: GuideAnchor): DanceTrick {
         val k = ((now - g.at).coerceAtLeast(0L) / g.cycleMs)
         return trickOrder[((k / 4) % trickOrder.size).toInt()]
     }
@@ -405,24 +405,24 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         val bounce = abs(sin(PI.toFloat() * f))
         if (g.cycleMs > FAST_CYCLE_MS) {
             return when (moveAt(now, g)) {
-                Move.STEP -> RunnerPose(at, 0f, 2f * bounce, 0f, ManShape.DANCE, uf / 2f)
-                Move.BOUNCE -> RunnerPose(at, 0f, 6f * bounce, 0f, ManShape.CHEER, 0f)
-                Move.SWAY -> RunnerPose(at, 0f, 1f * bounce, 12f * sin(PI.toFloat() * uf), ManShape.DANCE, 0.25f)
-                Move.STOMP -> RunnerPose(at, 0f, 0f, 3f * sin(PI.toFloat() * uf), ManShape.STOMP, uf)
-                Move.HOP -> RunnerPose(at, 0f, 9f * bounce, 0f, ManShape.AIR, 0f)
-                Move.WAVE -> RunnerPose(at, 0f, 1.5f * bounce, 0f, ManShape.WAVE, uf)
-                Move.TURN -> RunnerPose(at, 0f, 3f * bounce, 0f, ManShape.DANCE, uf / 2f, facing = if (k % 2 == 0L) 1f else -1f)
+                DanceMove.STEP -> RunnerPose(at, 0f, 2f * bounce, 0f, ManShape.DANCE, uf / 2f)
+                DanceMove.BOUNCE -> RunnerPose(at, 0f, 6f * bounce, 0f, ManShape.CHEER, 0f)
+                DanceMove.SWAY -> RunnerPose(at, 0f, 1f * bounce, 12f * sin(PI.toFloat() * uf), ManShape.DANCE, 0.25f)
+                DanceMove.STOMP -> RunnerPose(at, 0f, 0f, 3f * sin(PI.toFloat() * uf), ManShape.STOMP, uf)
+                DanceMove.HOP -> RunnerPose(at, 0f, 9f * bounce, 0f, ManShape.AIR, 0f)
+                DanceMove.WAVE -> RunnerPose(at, 0f, 1.5f * bounce, 0f, ManShape.WAVE, uf)
+                DanceMove.TURN -> RunnerPose(at, 0f, 3f * bounce, 0f, ManShape.DANCE, uf / 2f, facing = if (k % 2 == 0L) 1f else -1f)
             }
         }
         // Fast: tricks, most of them over two notes
         val v = ((k % 2) + f) / 2f
         return when (trickAt(now, g)) {
-            Trick.FLIP -> RunnerPose(at, 0f, 16f * sin(PI.toFloat() * v), 0f, ManShape.CROUCH, 0f, flight = v, spin = 360f * v)
-            Trick.CARTWHEEL -> RunnerPose(at, 0f, 5.2f * sin(PI.toFloat() * v), 0f, ManShape.SHRUG, 0f, flight = v, spin = 360f * v)
-            Trick.SPIN -> RunnerPose(at, 0f, 4f * bounce, 0f, ManShape.STRETCH, 0f, facing = if (floor(v * 4f).toInt() % 2 == 0) 1f else -1f)
-            Trick.POGO -> RunnerPose(at, 0f, 12f * bounce, 0f, ManShape.STAND, 0f, flight = if (bounce > 0.1f) f else -1f)
-            Trick.BALL -> RunnerPose(at, 0f, 10f * bounce, 0f, ManShape.CROUCH, 0f, flight = if (bounce > 0.1f) f else -1f)
-            Trick.HANDSTAND -> RunnerPose(at, 0f, 5.2f + bounce, 8f * sin(PI.toFloat() * uf), ManShape.STRETCH, 0f, spin = 180f)
+            DanceTrick.FLIP -> RunnerPose(at, 0f, 16f * sin(PI.toFloat() * v), 0f, ManShape.CROUCH, 0f, flight = v, spin = 360f * v)
+            DanceTrick.CARTWHEEL -> RunnerPose(at, 0f, 5.2f * sin(PI.toFloat() * v), 0f, ManShape.SHRUG, 0f, flight = v, spin = 360f * v)
+            DanceTrick.SPIN -> RunnerPose(at, 0f, 4f * bounce, 0f, ManShape.STRETCH, 0f, facing = if (floor(v * 4f).toInt() % 2 == 0) 1f else -1f)
+            DanceTrick.POGO -> RunnerPose(at, 0f, 12f * bounce, 0f, ManShape.STAND, 0f, flight = if (bounce > 0.1f) f else -1f)
+            DanceTrick.BALL -> RunnerPose(at, 0f, 10f * bounce, 0f, ManShape.CROUCH, 0f, flight = if (bounce > 0.1f) f else -1f)
+            DanceTrick.HANDSTAND -> RunnerPose(at, 0f, 5.2f + bounce, 8f * sin(PI.toFloat() * uf), ManShape.STRETCH, 0f, spin = 180f)
         }
     }
 
@@ -464,7 +464,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         val from = where(t) // from wherever he is: the edge, on his way, the plane...
         auto = false
         autoReleaseAt = 0L
-        stage = Stage.PLAY
+        stage = RunnerStage.PLAY
         settled = false
         if (style == Style.PLANE) { style = null; styleLeft = 0 } // the plane is only for auto mode
         glideAt = 0L
@@ -611,7 +611,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
      * After a few seconds with no press he takes over and jumps onto every note of the [guide].
      */
     fun autoTick(now: Long, guide: GuideAnchor?, enabled: Boolean) {
-        if (stage != Stage.PLAY) { // not on the waves yet
+        if (stage != RunnerStage.PLAY) { // not on the waves yet
             lastUserAt = now
             auto = false
             return
@@ -751,7 +751,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     fun carry(now: Long, leftEdge: Double, guide: GuideAnchor?) {
         lag = ((now - leftEdge) * (1f - MATE_LINE)).toLong()
         if (auto && duo) mate.carry(now - lag, leftEdge, guide)
-        if (stage != Stage.PLAY || dancing || gliding()) return
+        if (stage != RunnerStage.PLAY || dancing || gliding()) return
         if (visiting) return // carried along on purpose
         if (jumpAt == 0L) {
             // On the ground at the "now" line: a note has come and no press met it, so he climbs up onto it
@@ -823,7 +823,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     private fun where(t: Long): Pair<Double, Float> = pose(t).let { it.at to it.level }
 
     private fun pose(now: Long): RunnerPose {
-        if (stage != Stage.PLAY) return RunnerPose(atOf(sx, now), sLevel, sLift, sTilt, sShape, sPhase, sHead, facing = sFacing)
+        if (stage != RunnerStage.PLAY) return RunnerPose(atOf(sx, now), sLevel, sLift, sTilt, sShape, sPhase, sHead, facing = sFacing)
         if (gliding()) return glidePose(now)
         if (dancing) danceGuide?.let { dg ->
             // A mood (after a release) on the spot, else the dance
