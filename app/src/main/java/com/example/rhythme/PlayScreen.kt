@@ -336,6 +336,9 @@ class PlaySettings(private val prefs: SharedPreferences) {
     /** The scale diagram shows one instrument at a time: the guitar (true) or the piano (false). */
     private val diagramGuitarState = mutableStateOf(prefs.getBoolean("diagram_guitar", false))
     var diagramGuitar: Boolean get() = diagramGuitarState.value; set(v) { diagramGuitarState.value = v; prefs.edit().putBoolean("diagram_guitar", v).apply() }
+    /** On the piano diagram the sounding key itself lights up and goes down (else a glowing dot). */
+    private val diagramLitKeyState = mutableStateOf(prefs.getBoolean("diagram_lit_key", false))
+    var diagramLitKey: Boolean get() = diagramLitKeyState.value; set(v) { diagramLitKeyState.value = v; prefs.edit().putBoolean("diagram_lit_key", v).apply() }
     /** Octaves up (+) or down (-) from the 4th octave for the held note and its scale, [OCTAVE_RANGE]. */
     private val octaveState = mutableIntStateOf(prefs.getInt("octave_shift", 0).coerceIn(OCTAVE_RANGE))
     var octaveShift: Int get() = octaveState.intValue; set(v) { octaveState.intValue = v.coerceIn(OCTAVE_RANGE); prefs.edit().putInt("octave_shift", octaveState.intValue).apply() }
@@ -1749,7 +1752,8 @@ fun RhythmPlayScreen(
                         baseHz = settings.baseHz,
                         live = isPlaying,
                         onLiveNoteTap = { jumpToNote(it) },
-                        onPickRoot = { pickRoot(it) }
+                        onPickRoot = { pickRoot(it) },
+                        litKey = settings.diagramLitKey
                     )
                 }
                 if (showScaleDialog) {
@@ -1764,7 +1768,9 @@ fun RhythmPlayScreen(
                         live = isPlaying, // playing: show what plays, bigger
                         liveNote = liveNote,
                         onLiveNoteTap = { jumpToNote(it) },
-                        onPickRoot = { pickRoot(it) }
+                        onPickRoot = { pickRoot(it) },
+                        litKey = settings.diagramLitKey,
+                        onLitKeyChange = { settings.diagramLitKey = it }
                     ) { showScaleDialog = false }
                 }
 

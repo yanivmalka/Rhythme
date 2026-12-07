@@ -270,6 +270,8 @@
     <string name="sd_close">סגור</string>
     <string name="sd_piano">פסנתר</string>
     <string name="sd_guitar">גיטרה</string>
+    <string name="sd_lit_dot">עיגול זוהר</string>
+    <string name="sd_lit_key">קליד מואר</string>
     <string name="sd_names">שמות תווים</string>
     <string name="sd_fingers">אצבעות</string>
     <string name="sd_play">נגן לאט</string>

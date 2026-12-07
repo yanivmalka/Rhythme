@@ -274,6 +274,8 @@
     <string name="sd_close">Close</string>
     <string name="sd_piano">Piano</string>
     <string name="sd_guitar">Guitar</string>
+    <string name="sd_lit_dot">Glowing dot</string>
+    <string name="sd_lit_key">Lit key</string>
     <string name="sd_names">Note names</string>
     <string name="sd_fingers">Fingers</string>
     <string name="sd_play">Play slowly</string>

@@ -52,6 +52,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.clipRect
+import kotlin.math.abs
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -127,7 +131,9 @@ internal fun PianoDiagram(
     octaveShift: Int = 0,
     figure: List<Int> = emptyList(),
     onNoteTap: ((Int) -> Unit)? = null,
-    onNoteLongPress: ((Int) -> Unit)? = null
+    onNoteLongPress: ((Int) -> Unit)? = null,
+    /** The sounding key itself lights up and goes down, instead of a glowing dot. */
+    litKey: Boolean = false
 ) {
     val measurer = rememberTextMeasurer()
     val gold = Gold
@@ -141,51 +147,72 @@ internal fun PianoDiagram(
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Canvas(modifier.then(tapMod)) {
             val root = rootOf(pitchIndex)
-            var lo = root
-            if (isBlackKey(lo)) lo -= 1
-            var hi = root + 12
-            if (isBlackKey(hi)) hi += 1
-            val whites = (lo..hi).count { !isBlackKey(it) }
-            val keyW = size.width / whites
+            val lay = PianoLayout(pitchIndex, size.width)
+            val keyW = lay.keyW
             val h = size.height
+            val blackH = h * 0.6f
             val inScale = scale.semitones.map { root + it }.toSet()
             val currentAbs = current?.let { root + foldIntoOctave(it) }
+            // Lit key: the sounding key itself lights up and goes down, as if pressed
+            val pressDrop = if (litKey) h * 0.025f else 0f
 
-            // White keys first, then the black ones on top
-            val centers = HashMap<Int, Offset>()
-            var w = 0
-            for (s in lo..hi) {
-                if (isBlackKey(s)) continue
-                val x = w * keyW
-                drawRoundRect(
-                    color = KeyWhite,
-                    topLeft = Offset(x + 1f, 0f),
-                    size = Size(keyW - 2f, h),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
-                )
-                centers[s] = Offset(x + keyW / 2, h * 0.78f)
-                w++
-            }
-            w = 0
-            val blackH = h * 0.6f
-            for (s in lo..hi) {
-                if (!isBlackKey(s)) { w++; continue }
-                val cx = w * keyW
-                drawRoundRect(
-                    color = KeyBlack,
-                    topLeft = Offset(cx - keyW * 0.3f, 0f),
-                    size = Size(keyW * 0.6f, blackH),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
-                )
-                centers[s] = Offset(cx, blackH * 0.72f)
-            }
-            val r = keyW * 0.36f
-            for (s in lo..hi) {
-                if (s !in inScale) continue
-                val c = centers[s] ?: continue
-                // With names: the octave too (C4, D4 …), so a change of octave shows at once
-                val label = if (showNames) noteName(s) + (4 + octaveShift + Math.floorDiv(s, 12)) else null
-                drawNoteDot(c, r, s % 12 == root % 12, s == currentAbs, gold, hit, label, measurer, fontSp = (keyW * 0.36f / density).coerceIn(7f, 13f), inFigure = Math.floorMod(s - root, 12) in inFigure)
+            clipRect { // the half keys at both ends are cut by the edges
+                // White keys first, then the black ones on top. The half keys outside the octave
+                // are dimmer: they only show where the octave sits on the keyboard.
+                val centers = HashMap<Int, Offset>()
+                for (s in lay.keys) {
+                    if (isBlackKey(s)) continue
+                    val x = lay.left(s)
+                    val lit = litKey && s == currentAbs
+                    val outside = s < lay.lo || s > lay.hi
+                    val drop = if (lit) pressDrop else 0f
+                    drawRoundRect(
+                        color = when {
+                            lit -> lerp(KeyWhite, gold, 0.65f)
+                            outside -> KeyWhite.copy(alpha = 0.45f)
+                            else -> KeyWhite
+                        },
+                        topLeft = Offset(x + 1f, drop),
+                        size = Size(keyW - 2f, h - drop),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                    )
+                    if (lit) drawRect(
+                        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Transparent), startY = drop, endY = drop + h * 0.12f),
+                        topLeft = Offset(x + 1f, drop), size = Size(keyW - 2f, h * 0.12f)
+                    )
+                    centers[s] = Offset(x + keyW / 2, h * 0.8f + drop)
+                }
+                for (s in lay.keys) {
+                    if (!isBlackKey(s)) continue
+                    val cx = lay.center(s)
+                    val lit = litKey && s == currentAbs
+                    val outside = s < lay.lo || s > lay.hi
+                    val drop = if (lit) pressDrop else 0f
+                    drawRoundRect(
+                        color = when {
+                            lit -> lerp(KeyBlack, gold, 0.75f)
+                            outside -> KeyBlack.copy(alpha = 0.7f)
+                            else -> KeyBlack
+                        },
+                        topLeft = Offset(cx - keyW * 0.3f, drop),
+                        size = Size(keyW * 0.6f, blackH - drop),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                    )
+                    centers[s] = Offset(cx, blackH * 0.72f + drop)
+                }
+                // The dots fit inside their key, ring and glow included: a white key's dot within its
+                // width, a black key's within the black key
+                for (s in lay.lo..lay.hi) {
+                    if (s !in inScale) continue
+                    val c = centers[s] ?: continue
+                    val black = isBlackKey(s)
+                    val r = if (black) keyW * 0.19f else keyW * 0.28f
+                    val room = if (black) keyW * 0.3f else keyW * 0.5f
+                    val label = if (showNames) noteName(s) + (4 + octaveShift + Math.floorDiv(s, 12)) else null
+                    val sounding = s == currentAbs
+                    drawNoteDot(c, r, s % 12 == root % 12, sounding && !litKey, gold, hit, label, measurer,
+                        fontSp = (r * 0.95f / density).coerceIn(6f, 13f), inFigure = Math.floorMod(s - root, 12) in inFigure, room = room)
+                }
             }
         }
     }
@@ -228,35 +255,50 @@ private fun noteGestures(
 }
 
 /**
- * The key (in semitones, as [PianoDiagram] counts them) under [p] on the piano, laid out as the
- * piano draws it; a black key is checked first, since it lies on top.
+ * The piano's keys: the octave from the starting note ([lo]..[hi], widened to a white key at each
+ * end), and half a white key more on each side, so the black keys at the octave's edges always show
+ * whole and the eye finds its place on the keyboard.
  */
-private fun pianoKeyAt(pitchIndex: Int, p: Offset, width: Float, height: Float): Int? {
-    val root = rootOf(pitchIndex)
-    var lo = root
-    if (isBlackKey(lo)) lo -= 1
-    var hi = root + 12
-    if (isBlackKey(hi)) hi += 1
-    val whites = (lo..hi).count { !isBlackKey(it) }
-    if (whites == 0 || width <= 0f) return null
-    val keyW = width / whites
-    if (p.y <= height * 0.6f) {
-        var w = 0
-        for (s in lo..hi) {
-            if (!isBlackKey(s)) { w++; continue }
-            val cx = w * keyW
-            if (p.x >= cx - keyW * 0.3f && p.x <= cx + keyW * 0.3f) return s
+private class PianoLayout(pitchIndex: Int, width: Float) {
+    val lo: Int
+    val hi: Int
+    val keys: IntRange
+    private val firstWhite: Int
+    val keyW: Float
+    init {
+        val root = rootOf(pitchIndex)
+        var l = root
+        if (isBlackKey(l)) l -= 1
+        var h = root + 12
+        if (isBlackKey(h)) h += 1
+        lo = l; hi = h
+        var a = l - 1
+        while (isBlackKey(a)) a--
+        var b = h + 1
+        while (isBlackKey(b)) b++
+        keys = a..b
+        firstWhite = a
+        val whites = (l..h).count { !isBlackKey(it) }
+        keyW = width / (whites + 1) // the octave's white keys and two halves
+    }
+    /** Index of white key [s] counted from the left half key (which is 0). */
+    private fun whiteIndex(s: Int) = (firstWhite until s).count { !isBlackKey(it) }
+    fun left(s: Int): Float = (whiteIndex(s) - 0.5f) * keyW
+    /** A white key's middle, or for a black key the line between its two white neighbors. */
+    fun center(s: Int): Float = if (isBlackKey(s)) left(s + 1) else left(s) + keyW / 2
+
+    fun keyAt(p: Offset, height: Float): Int? {
+        if (p.y <= height * 0.6f) {
+            for (s in keys) if (isBlackKey(s) && abs(p.x - center(s)) <= keyW * 0.3f) return s
         }
+        for (s in keys) if (!isBlackKey(s) && p.x >= left(s) && p.x < left(s) + keyW) return s
+        return null
     }
-    val target = (p.x / keyW).toInt().coerceIn(0, whites - 1)
-    var w = 0
-    for (s in lo..hi) {
-        if (isBlackKey(s)) continue
-        if (w == target) return s
-        w++
-    }
-    return null
 }
+
+/** The key (in semitones, as [PianoDiagram] counts them) under [p]. */
+private fun pianoKeyAt(pitchIndex: Int, p: Offset, width: Float, height: Float): Int? =
+    if (width <= 0f) null else PianoLayout(pitchIndex, width).keyAt(p, height)
 
 /**
  * Plays the scale slowly by itself, from any of its notes: up to the top, then (when it started
@@ -323,13 +365,15 @@ private fun DrawScope.drawNoteDot(
     label: String?,
     measurer: TextMeasurer,
     fontSp: Float = r * 0.9f / (density / 1f) * 1.2f,
-    inFigure: Boolean = false
+    inFigure: Boolean = false,
+    /** How far from the center the dot may reach, glow and rings included (a piano key's half width). */
+    room: Float = Float.MAX_VALUE
 ) {
-    if (isCurrent) drawCircle(gold.copy(alpha = 0.35f), radius = r * 1.9f, center = c)
+    if (isCurrent) drawCircle(gold.copy(alpha = 0.35f), radius = minOf(r * 1.9f, room), center = c)
     // A note of the figure playing now (arpeggio, inversion …): a gold ring, so the whole shape shows
-    if (inFigure && !isCurrent) drawCircle(gold, radius = r * 1.3f, center = c, style = Stroke(width = (r * 0.22f).coerceAtLeast(2f)))
+    if (inFigure && !isCurrent) drawCircle(gold, radius = minOf(r * 1.3f, room * 0.92f), center = c, style = Stroke(width = (r * 0.22f).coerceAtLeast(2f)))
     drawCircle(if (isCurrent) gold else if (isRoot) RootViolet else hit, radius = r, center = c)
-    if (isRoot) drawCircle(RootViolet, radius = r * 1.5f, center = c, style = Stroke(width = (r * 0.2f).coerceAtLeast(1.8f)))
+    if (isRoot) drawCircle(RootViolet, radius = minOf(r * 1.5f, room * 0.9f), center = c, style = Stroke(width = (r * 0.2f).coerceAtLeast(1.8f)))
     if (label != null) {
         val layout = measurer.measure(label, TextStyle(color = DotInk, fontSize = fontSp.coerceIn(7f, 16f).sp, fontWeight = FontWeight.Bold))
         drawText(layout, topLeft = Offset(c.x - layout.size.width / 2f, c.y - layout.size.height / 2f))
@@ -570,7 +614,8 @@ internal fun ScaleDiagramCard(
     baseHz: Double = PITCHES_HZ[pitchIndex.coerceIn(PITCHES_HZ.indices)],
     live: Boolean = false,
     onLiveNoteTap: ((Int) -> Unit)? = null,
-    onPickRoot: ((Int) -> Boolean)? = null
+    onPickRoot: ((Int) -> Boolean)? = null,
+    litKey: Boolean = false
 ) {
     // A key tapped on the piano: while the practice plays, the practice goes on from that note;
     // stopped, the scale plays slowly from it
@@ -589,7 +634,7 @@ internal fun ScaleDiagramCard(
             } else if (guitar) {
                 GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale), onNoteTap = onTap, onNoteLongPress = onLong)
             } else {
-                PianoDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp * sizeScale), onNoteTap = onTap, onNoteLongPress = onLong)
+                PianoDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp * sizeScale), onNoteTap = onTap, onNoteLongPress = onLong, litKey = litKey)
             }
             // The technique heard now, so a player at a real instrument can copy it
             if (!previewing) note?.technique?.let { TechniqueTag(it, Modifier.align(Alignment.TopEnd)) }
@@ -717,6 +762,8 @@ internal fun ScaleDiagramDialog(
     liveNote: LiveNote? = null,
     onLiveNoteTap: ((Int) -> Unit)? = null,
     onPickRoot: ((Int) -> Boolean)? = null,
+    litKey: Boolean = false,
+    onLitKeyChange: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -795,7 +842,14 @@ internal fun ScaleDiagramDialog(
                         }
                         Text(stringResource(R.string.sd_guitar_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                        PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp), onNoteTap = onTap, onNoteLongPress = onLong)
+                        // How the sounding key shows: a glowing dot, or the key itself lit and pressed
+                        if (onLitKeyChange != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(selected = !litKey, onClick = withTap { onLitKeyChange(false) }, label = { Text(stringResource(R.string.sd_lit_dot)) })
+                                FilterChip(selected = litKey, onClick = withTap { onLitKeyChange(true) }, label = { Text(stringResource(R.string.sd_lit_key)) })
+                            }
+                        }
+                        PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp), onNoteTap = onTap, onNoteLongPress = onLong, litKey = litKey)
                     }
                     if (!live) {
                         Button(onClick = withTap { if (playing) preview.stop() else preview.play(0) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
