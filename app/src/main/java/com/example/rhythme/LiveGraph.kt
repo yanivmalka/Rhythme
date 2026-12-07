@@ -80,7 +80,12 @@ fun LiveGraph(
     guideMarker: Boolean = false,
     /** The note's length and the allowed error (± share): the press being held is colored by them as it goes. */
     holdTargetMs: Long = 0L,
-    holdWindow: Float = 0.13f
+    holdWindow: Float = 0.13f,
+    /**
+     * 0..1, read while drawing: the running man's stage show is on (auto mode). The "now" line
+     * fades to a faint one and its markers go away, so the stage is his.
+     */
+    quiet: () -> Float = { 0f }
 ) {
     Canvas(modifier) {
         val w = size.width
@@ -213,8 +218,9 @@ fun LiveGraph(
 
         if (still) return@Canvas // no "now", no fog, no runner: just the new rhythm
 
-        // "Now"
-        drawLine(Ink.copy(alpha = 0.7f), Offset(x(t0), 0f), Offset(x(t0), h), strokeWidth = thin)
+        // "Now" (faint while the running man's show is on)
+        val q = quiet().coerceIn(0f, 1f)
+        drawLine(Ink.copy(alpha = 0.7f - 0.55f * q), Offset(x(t0), 0f), Offset(x(t0), h), strokeWidth = thin)
 
         // The fog itself: a soft haze from where the guide stops to the right edge
         if (futureVisible < 1f && guideAlpha > 0f) {
@@ -240,6 +246,8 @@ fun LiveGraph(
                 lineTo(mx, tipY)
                 close()
             }
+            if (q >= 1f) return
+            val color = color.copy(alpha = color.alpha * (1f - q))
             if (filled) drawPath(tri, color)
             else drawPath(tri, color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
         }

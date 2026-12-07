@@ -55,6 +55,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -124,21 +126,18 @@ internal fun PianoDiagram(
     modifier: Modifier = Modifier,
     octaveShift: Int = 0,
     figure: List<Int> = emptyList(),
-    onNoteTap: ((Int) -> Unit)? = null
+    onNoteTap: ((Int) -> Unit)? = null,
+    onNoteLongPress: ((Int) -> Unit)? = null
 ) {
     val measurer = rememberTextMeasurer()
     val gold = Gold
     val hit = Hit
     val inFigure = figureClasses(figure)
-    val tap by rememberUpdatedState(onNoteTap)
     val tapScale by rememberUpdatedState(scale)
     val tapPitch by rememberUpdatedState(pitchIndex)
-    val tapMod = if (onNoteTap == null) Modifier else Modifier.pointerInput(Unit) {
-        detectTapGestures { p ->
-            val idx = pianoScaleIndexAt(tapScale, tapPitch, p, size.width.toFloat(), size.height.toFloat())
-            if (idx != null) tap?.invoke(idx)
-        }
-    }
+    val tapMod = noteGestures(onNoteTap, onNoteLongPress,
+        indexAt = { p, w, h -> pianoKeyAt(tapPitch, p, w, h)?.let { scaleIndexOf(tapScale, it - rootOf(tapPitch)) } },
+        offsetAt = { p, w, h -> pianoKeyAt(tapPitch, p, w, h)?.let { it - rootOf(tapPitch) } })
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Canvas(modifier.then(tapMod)) {
             val root = rootOf(pitchIndex)
@@ -192,12 +191,47 @@ internal fun PianoDiagram(
     }
 }
 
+/** The index in [Scale.semitones] of the note [offset] semitones above the starting note, or null. */
+private fun scaleIndexOf(scale: Scale, offset: Int): Int? = scale.semitones.indexOf(offset).takeIf { it >= 0 }
+
 /**
- * Which note of the scale a tap at [p] on the piano falls on, as an index into [Scale.semitones]
- * (the octave's top note is the last index), or null for a key outside the scale. The keys are
- * laid out as [PianoDiagram] draws them; a black key is checked first, since it lies on top.
+ * The diagrams' touch: a tap on a note of the scale gives its index ([onTap]); a long press on any
+ * note, key, fret or line gives how many semitones it is from the starting note ([onLongPress]),
+ * with a little buzz so the finger knows it took. [indexAt] / [offsetAt] find them from the point
+ * and the diagram's size.
  */
-private fun pianoScaleIndexAt(scale: Scale, pitchIndex: Int, p: Offset, width: Float, height: Float): Int? {
+@Composable
+private fun noteGestures(
+    onTap: ((Int) -> Unit)?,
+    onLongPress: ((Int) -> Unit)?,
+    indexAt: (Offset, Float, Float) -> Int?,
+    offsetAt: (Offset, Float, Float) -> Int?
+): Modifier {
+    if (onTap == null && onLongPress == null) return Modifier
+    val tap by rememberUpdatedState(onTap)
+    val long by rememberUpdatedState(onLongPress)
+    val index by rememberUpdatedState(indexAt)
+    val offset by rememberUpdatedState(offsetAt)
+    val haptic = LocalHapticFeedback.current
+    return Modifier.pointerInput(Unit) {
+        detectTapGestures(
+            onTap = { p -> tap?.let { t -> index(p, size.width.toFloat(), size.height.toFloat())?.let(t) } },
+            onLongPress = { p ->
+                val l = long ?: return@detectTapGestures
+                offset(p, size.width.toFloat(), size.height.toFloat())?.let {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    l(it)
+                }
+            }
+        )
+    }
+}
+
+/**
+ * The key (in semitones, as [PianoDiagram] counts them) under [p] on the piano, laid out as the
+ * piano draws it; a black key is checked first, since it lies on top.
+ */
+private fun pianoKeyAt(pitchIndex: Int, p: Offset, width: Float, height: Float): Int? {
     val root = rootOf(pitchIndex)
     var lo = root
     if (isBlackKey(lo)) lo -= 1
@@ -206,27 +240,22 @@ private fun pianoScaleIndexAt(scale: Scale, pitchIndex: Int, p: Offset, width: F
     val whites = (lo..hi).count { !isBlackKey(it) }
     if (whites == 0 || width <= 0f) return null
     val keyW = width / whites
-    var key: Int? = null
     if (p.y <= height * 0.6f) {
         var w = 0
         for (s in lo..hi) {
             if (!isBlackKey(s)) { w++; continue }
             val cx = w * keyW
-            if (p.x >= cx - keyW * 0.3f && p.x <= cx + keyW * 0.3f) { key = s; break }
+            if (p.x >= cx - keyW * 0.3f && p.x <= cx + keyW * 0.3f) return s
         }
     }
-    if (key == null) {
-        val target = (p.x / keyW).toInt().coerceIn(0, whites - 1)
-        var w = 0
-        for (s in lo..hi) {
-            if (isBlackKey(s)) continue
-            if (w == target) { key = s; break }
-            w++
-        }
+    val target = (p.x / keyW).toInt().coerceIn(0, whites - 1)
+    var w = 0
+    for (s in lo..hi) {
+        if (isBlackKey(s)) continue
+        if (w == target) return s
+        w++
     }
-    val offset = (key ?: return null) - root
-    val idx = scale.semitones.indexOf(offset)
-    return if (idx >= 0) idx else null
+    return null
 }
 
 /**
@@ -402,7 +431,9 @@ internal fun GuitarDiagram(
     showNames: Boolean,
     modifier: Modifier = Modifier,
     octaveShift: Int = 0,
-    figure: List<Int> = emptyList()
+    figure: List<Int> = emptyList(),
+    onNoteTap: ((Int) -> Unit)? = null,
+    onNoteLongPress: ((Int) -> Unit)? = null
 ) {
     val measurer = rememberTextMeasurer()
     val gold = Gold
@@ -411,16 +442,34 @@ internal fun GuitarDiagram(
     val faint = Track
     val ink = InkSecondary
     val pos = remember(scale, pitchIndex, octaveShift) { guitarPosition(scale, pitchIndex, octaveShift) }
+    val tapScale by rememberUpdatedState(scale)
+    val tapPos by rememberUpdatedState(pos)
+    // A tap: the note of the scale nearest the finger (on its dot); a long press: any string and fret
+    val tapMod = noteGestures(onNoteTap, onNoteLongPress,
+        indexAt = { p, w, h ->
+            val g = GuitarGeometry(tapPos, w, h)
+            val r = minOf(g.rowH, g.fw) * 0.75f
+            tapPos.notes.minByOrNull { n -> (Offset(g.xOf(n.fret), g.yOf(n.string)) - p).getDistance() }
+                ?.takeIf { n -> (Offset(g.xOf(n.fret), g.yOf(n.string)) - p).getDistance() <= r }
+                ?.let { n -> scaleIndexOf(tapScale, n.pitch - tapPos.rootPitch) }
+        },
+        offsetAt = { p, w, h ->
+            val g = GuitarGeometry(tapPos, w, h)
+            val string = (5 - ((p.y - g.topPad) / g.rowH).toInt()).coerceIn(0, 5)
+            val fret = if (p.x < g.x0) 0 else (tapPos.firstFret + ((p.x - g.x0) / g.fw).toInt()).coerceAtMost(tapPos.lastFret)
+            OPEN_STRINGS[string] + fret - tapPos.rootPitch
+        })
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Canvas(modifier) {
-            val labelW = size.width * 0.07f
-            val topPad = size.height * 0.14f
-            val rowH = (size.height - topPad) / 6f
-            val x0 = labelW + (size.width - labelW) * 0.14f // room left of the nut for open strings
-            val fretCount = pos.lastFret - pos.firstFret + 1
-            val fw = (size.width - x0 - 4f) / fretCount
-            fun yOf(s: Int) = topPad + (5 - s) * rowH + rowH / 2f
-            fun xOf(f: Int) = if (f == 0) x0 - fw * 0.38f else x0 + (f - pos.firstFret + 0.5f) * fw
+        Canvas(modifier.then(tapMod)) {
+            val geo = GuitarGeometry(pos, size.width, size.height)
+            val labelW = geo.labelW
+            val topPad = geo.topPad
+            val rowH = geo.rowH
+            val x0 = geo.x0
+            val fretCount = geo.fretCount
+            val fw = geo.fw
+            fun yOf(s: Int) = geo.yOf(s)
+            fun xOf(f: Int) = geo.xOf(f)
             val small = (rowH * 0.55f / (density)).coerceIn(6f, 12f)
             val tiny = TextStyle(color = ink, fontSize = small.sp)
 
@@ -462,6 +511,18 @@ internal fun GuitarDiagram(
             }
         }
     }
+}
+
+/** Where the guitar diagram puts its strings and frets, for drawing and for the finger. */
+private class GuitarGeometry(val pos: GuitarPosition, width: Float, height: Float) {
+    val labelW = width * 0.07f
+    val topPad = height * 0.14f
+    val rowH = (height - topPad) / 6f
+    val x0 = labelW + (width - labelW) * 0.14f // room left of the nut for open strings
+    val fretCount = pos.lastFret - pos.firstFret + 1
+    val fw = (width - x0 - 4f) / fretCount
+    fun yOf(s: Int) = topPad + (5 - s) * rowH + rowH / 2f
+    fun xOf(f: Int) = if (f == 0) x0 - fw * 0.38f else x0 + (f - pos.firstFret + 0.5f) * fw
 }
 
 private fun DrawScope.drawArrow(from: Offset, to: Offset, gap: Float, color: Color) {
@@ -508,12 +569,15 @@ internal fun ScaleDiagramCard(
     audio: AudioManager? = null,
     baseHz: Double = PITCHES_HZ[pitchIndex.coerceIn(PITCHES_HZ.indices)],
     live: Boolean = false,
-    onLiveNoteTap: ((Int) -> Unit)? = null
+    onLiveNoteTap: ((Int) -> Unit)? = null,
+    onPickRoot: ((Int) -> Boolean)? = null
 ) {
     // A key tapped on the piano: while the practice plays, the practice goes on from that note;
     // stopped, the scale plays slowly from it
     val preview = rememberScalePreview(scale, baseHz, audio, enabled = !live)
     val onTap: (Int) -> Unit = { i -> if (live) onLiveNoteTap?.invoke(i) else preview.play(i) }
+    // A long press: that note becomes the starting note, and the scale plays from it
+    val onLong: ((Int) -> Unit)? = onPickRoot?.let { pick -> { off: Int -> if (pick(off) && !live) preview.play(0) } }
     val previewing = !live && preview.litStep >= 0
     val current = if (previewing) scale.semitones[preview.litStep.coerceIn(scale.semitones.indices)] else note?.semi
     val figure = if (previewing) emptyList() else note?.figure ?: emptyList()
@@ -521,11 +585,11 @@ internal fun ScaleDiagramCard(
     Column(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         Box(Modifier.fillMaxWidth()) {
             if (staff) { // an instrument with no picture of its own: the notes on a staff
-                StaffDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale))
+                StaffDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale), onNoteTap = onTap, onNoteLongPress = onLong)
             } else if (guitar) {
-                GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale))
+                GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale), onNoteTap = onTap, onNoteLongPress = onLong)
             } else {
-                PianoDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp * sizeScale), onNoteTap = onTap)
+                PianoDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(72.dp * sizeScale), onNoteTap = onTap, onNoteLongPress = onLong)
             }
             // The technique heard now, so a player at a real instrument can copy it
             if (!previewing) note?.technique?.let { TechniqueTag(it, Modifier.align(Alignment.TopEnd)) }
@@ -652,6 +716,7 @@ internal fun ScaleDiagramDialog(
     live: Boolean = false,
     liveNote: LiveNote? = null,
     onLiveNoteTap: ((Int) -> Unit)? = null,
+    onPickRoot: ((Int) -> Boolean)? = null,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -669,6 +734,7 @@ internal fun ScaleDiagramDialog(
             val litStep = preview.litStep
             val steps = scale.semitones.size
             val onTap: (Int) -> Unit = { i -> if (live) onLiveNoteTap?.invoke(i) else preview.play(i) }
+            val onLong: ((Int) -> Unit)? = onPickRoot?.let { pick -> { off: Int -> if (pick(off) && !live) preview.play(0) } }
 
             Column(
                 Modifier
@@ -712,13 +778,13 @@ internal fun ScaleDiagramDialog(
                         if (live) liveNote?.technique?.let { TechniqueTag(it) }
                     }
                     if (onStaff) {
-                        StaffDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 200.dp else 170.dp))
+                        StaffDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 200.dp else 170.dp), onNoteTap = onTap, onNoteLongPress = onLong)
                     } else if (guitar) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = names, onClick = withTap { names = true }, label = { Text(stringResource(R.string.sd_names)) })
                             FilterChip(selected = !names, onClick = withTap { names = false }, label = { Text(stringResource(R.string.sd_fingers)) })
                         }
-                        GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 230.dp else 190.dp))
+                        GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 230.dp else 190.dp), onNoteTap = onTap, onNoteLongPress = onLong)
                         val moved = remember(scale, pitchIndex, octaveShift) { guitarPosition(scale, pitchIndex, octaveShift).octaveMoved }
                         if (moved != 0) {
                             Text(
@@ -729,7 +795,7 @@ internal fun ScaleDiagramDialog(
                         }
                         Text(stringResource(R.string.sd_guitar_hint), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                        PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp), onNoteTap = onTap)
+                        PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp), onNoteTap = onTap, onNoteLongPress = onLong)
                     }
                     if (!live) {
                         Button(onClick = withTap { if (playing) preview.stop() else preview.play(0) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {

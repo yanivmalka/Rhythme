@@ -766,6 +766,23 @@ fun RhythmPlayScreen(
         beatRestart++
         lastActivityAt = t
     }
+    // A long press on a note of a diagram: that note (in its octave) becomes the starting note, and
+    // the scale starts again from it. Only the plain notes can start a scale; a sharp says so.
+    fun pickRoot(offset: Int): Boolean {
+        val abs = PITCH_SEMITONES[pitchIndex.coerceIn(PITCH_SEMITONES.indices)] + 12 * settings.octaveShift + offset
+        val pc = Math.floorMod(abs, 12)
+        val idx = PITCH_SEMITONES.indexOf(pc).takeIf { it in 0..6 }
+        if (idx == null) {
+            android.widget.Toast.makeText(context, R.string.sd_root_plain_only, android.widget.Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val oct = Math.floorDiv(abs, 12).coerceIn(OCTAVE_RANGE)
+        if (idx == pitchIndex && oct == settings.octaveShift) { restartFromTop(); return true }
+        pitchIndex = idx
+        settings.octaveShift = oct
+        restartFromTop()
+        return true
+    }
 
     // A change of tempo or note: everything stops and the score starts over. While a finger drags
     // the value (pad joystick, tempo slider) the graph stands still and shows the new rhythm across
@@ -1731,7 +1748,8 @@ fun RhythmPlayScreen(
                         audio = if (soundEnabled) audioManager else null,
                         baseHz = settings.baseHz,
                         live = isPlaying,
-                        onLiveNoteTap = { jumpToNote(it) }
+                        onLiveNoteTap = { jumpToNote(it) },
+                        onPickRoot = { pickRoot(it) }
                     )
                 }
                 if (showScaleDialog) {
@@ -1745,7 +1763,8 @@ fun RhythmPlayScreen(
                         octaveShift = settings.octaveShift,
                         live = isPlaying, // playing: show what plays, bigger
                         liveNote = liveNote,
-                        onLiveNoteTap = { jumpToNote(it) }
+                        onLiveNoteTap = { jumpToNote(it) },
+                        onPickRoot = { pickRoot(it) }
                     ) { showScaleDialog = false }
                 }
 
@@ -2230,6 +2249,8 @@ fun RhythmPlayScreen(
                             futureVisible = PULSE_AHEAD[fader.stage(Aid.PULSE)],
                             myMarker = true,          // the player's finger on the "now" line
                             guideMarker = demoMode,   // imitate: the app's finger too, in violet
+                            // His stage show (auto mode): the "now" line goes faint, without its markers
+                            quiet = { if (settings.practiceRunner) runner.quiet(now()) else 0f },
                             overlay = if (!settings.practiceRunner) null else { x, high, low ->
                                 val t = now()
                                 runnerClock.longValue // redrawn by his own clock too

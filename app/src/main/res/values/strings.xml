@@ -279,7 +279,7 @@
     <string name="sd_play">Play slowly</string>
     <string name="sd_stop">Stop</string>
     <string name="sd_none">Pick a scale to see it here.</string>
-    <string name="sd_root_hint">The violet note with a ring is the starting note. The gold, lit note is the one playing now. Tap a piano key to play the scale from that note.</string>
+    <string name="sd_root_hint">The violet note with a ring is the starting note. The gold, lit note is the one playing now. Tap a note to play the scale from it; a long press makes it the starting note.</string>
     <string name="sd_guitar_hint">One hand position: each line is a string (low E at the bottom), the numbers are fingers, the arrows show the way up.</string>
     <string name="sd_switch_to">Show the %1$s</string>
     <string name="start_note_title">Starting note</string>
@@ -310,7 +310,8 @@
     <string name="octave_auto">Change the octave every few rounds</string>
     <string name="runner_title">Running man on the graph</string>
     <string name="runner_hint">The little man from the two-player game runs on the waves of your practice.</string>
-    <string name="sd_live_hint">Playing now: the lit note is the one sounding. The violet note is the starting note. Tap a piano key to go on from that note.</string>
+    <string name="sd_root_plain_only">Only a plain note (no sharp) can be the starting note</string>
+    <string name="sd_live_hint">Playing now: the lit note is the one sounding. The violet note is the starting note. Tap a note to go on from it; a long press makes it the starting note.</string>
     <string name="sd_guitar_higher">This octave is below the guitar\'s range: shown an octave higher.</string>
     <string name="sd_guitar_lower">This octave is too high for one hand position: shown an octave lower.</string>
     <string name="sound_mode_all">All notes: the app\'s and my press</string>

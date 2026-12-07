@@ -275,7 +275,7 @@
     <string name="sd_play">נגן לאט</string>
     <string name="sd_stop">עצור</string>
     <string name="sd_none">בחרו סולם כדי לראות אותו כאן.</string>
-    <string name="sd_root_hint">העיגול הסגול עם הטבעת הוא תו ההתחלה. התו הזהוב המואר הוא התו שמתנגן עכשיו. לחיצה על קליד בפסנתר מנגנת את הסולם מאותו תו.</string>
+    <string name="sd_root_hint">העיגול הסגול עם הטבעת הוא תו ההתחלה. התו הזהוב המואר הוא התו שמתנגן עכשיו. לחיצה על תו מנגנת את הסולם מאותו תו; לחיצה ארוכה הופכת אותו לתו ההתחלה.</string>
     <string name="sd_guitar_hint">תנוחת יד אחת: כל קו הוא מיתר (מי נמוך למטה), המספרים הם אצבעות, והחצים מראים את הדרך למעלה.</string>
     <string name="sd_switch_to">הצג %1$s</string>
     <string name="start_note_title">צליל התחלה</string>
@@ -306,7 +306,8 @@
     <string name="octave_auto">החלפת אוקטבה כל כמה סבבים</string>
     <string name="runner_title">האיש הרץ על הגרף</string>
     <string name="runner_hint">האיש הקטן ממשחק שני השחקנים רץ על הגלים של התרגול שלכם.</string>
-    <string name="sd_live_hint">מתנגן עכשיו: התו המואר הוא התו שנשמע. התו הסגול הוא תו ההתחלה. לחיצה על קליד בפסנתר ממשיכה את הסולם מאותו תו.</string>
+    <string name="sd_root_plain_only">תו התחלה יכול להיות רק תו טבעי (בלי דיאז)</string>
+    <string name="sd_live_hint">מתנגן עכשיו: התו המואר הוא התו שנשמע. התו הסגול הוא תו ההתחלה. לחיצה על תו ממשיכה את הסולם ממנו; לחיצה ארוכה הופכת אותו לתו ההתחלה.</string>
     <string name="sd_guitar_higher">האוקטבה הזאת נמוכה מטווח הגיטרה: מוצגת אוקטבה אחת למעלה.</string>
     <string name="sd_guitar_lower">האוקטבה הזאת גבוהה מדי לתנוחת יד אחת: מוצגת אוקטבה אחת למטה.</string>
     <string name="sound_mode_all">כל הצלילים: של האפליקציה ושל הלחיצה שלי</string>

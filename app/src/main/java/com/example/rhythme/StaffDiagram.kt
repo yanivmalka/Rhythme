@@ -1,6 +1,12 @@
 package com.example.rhythme
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlin.math.abs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -39,30 +45,29 @@ internal fun StaffDiagram(
     showNames: Boolean,
     modifier: Modifier = Modifier,
     octaveShift: Int = 0,
-    figure: List<Int> = emptyList()
+    figure: List<Int> = emptyList(),
+    onNoteTap: ((Int) -> Unit)? = null,
+    onNoteLongPress: ((Int) -> Unit)? = null
 ) {
     val measurer = rememberTextMeasurer()
     val gold = Gold
     val hit = Hit
     val ink = Ink
-    val root = PITCH_SEMITONES[pitchIndex.coerceIn(PITCH_SEMITONES.indices)]
     val inFigure = figure.map { Math.floorMod(it, 12) }.toSet()
+    val args = rememberUpdatedState(StaffArgs(scale, pitchIndex, octaveShift, showNames))
+    val tapMod = staffGestures(onNoteTap, onNoteLongPress, args)
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { // music reads left to right
-        Canvas(modifier) {
-            val rootMidi = 60 + 12 * octaveShift + root
-            val semis = (scale.semitones.filter { it in 0..11 } + 12).distinct().sorted()
-            val notes = semis.map { rootMidi + it }
-            // Bass clef when most of the scale is below middle C
-            val bass = notes.average() < 57
-            val bottomLine = if (bass) staffStep(43) else staffStep(64) // G2 / E4
-            val topLine = bottomLine + 8
-            val lowest = minOf(bottomLine, staffStep(notes.first()))
-            val highest = maxOf(topLine, staffStep(notes.last()))
-            // Fit the staff and any ledger lines into the height
-            val namesH = if (showNames) size.height * 0.18f else 0f
-            val half = (size.height - namesH) / (highest - lowest + 3).toFloat() // one letter step
-            val gap = half * 2
-            fun y(step: Int) = (size.height - namesH) - (step - lowest + 1.5f) * half
+        Canvas(modifier.then(tapMod)) {
+            val geo = StaffGeometry(StaffArgs(scale, pitchIndex, octaveShift, showNames), size.width, size.height)
+            val rootMidi = geo.rootMidi
+            val notes = geo.notes
+            val bass = geo.bass
+            val bottomLine = geo.bottomLine
+            val topLine = geo.topLine
+            val namesH = geo.namesH
+            val half = geo.half
+            val gap = geo.gap
+            fun y(step: Int) = geo.y(step)
             val lineW = (half * 0.12f).coerceAtLeast(1.2f)
             val lineColor = ink.copy(alpha = 0.55f)
             for (k in 0..4) {
@@ -74,12 +79,10 @@ internal fun StaffDiagram(
             val clefLayout = measurer.measure(clef, TextStyle(color = ink.copy(alpha = 0.8f), fontSize = (gap * (if (bass) 3.2f else 4.6f) / density).sp))
             val clefY = if (bass) y(topLine) - gap * 0.35f else y(bottomLine + 4) - clefLayout.size.height * 0.55f
             drawText(clefLayout, topLeft = Offset(gap * 0.3f, clefY))
-            val startX = gap * 3.6f
-            val step = (size.width - startX - gap) / notes.size
-            val r = half * 0.95f
+            val r = geo.r
             notes.forEachIndexed { i, midi ->
                 val st = staffStep(midi)
-                val cx = startX + step * (i + 0.5f)
+                val cx = geo.cx(i)
                 val cy = y(st)
                 // Ledger lines above or below the staff
                 var l = bottomLine - 2
@@ -101,6 +104,72 @@ internal fun StaffDiagram(
                 }
             }
         }
+    }
+}
+
+private class StaffArgs(val scale: Scale, val pitchIndex: Int, val octaveShift: Int, val showNames: Boolean)
+
+/** Where the staff puts its lines and notes, for drawing and for the finger. */
+private class StaffGeometry(a: StaffArgs, val width: Float, val height: Float) {
+    val rootMidi = 60 + 12 * a.octaveShift + PITCH_SEMITONES[a.pitchIndex.coerceIn(PITCH_SEMITONES.indices)]
+    val semis = (a.scale.semitones.filter { it in 0..11 } + 12).distinct().sorted()
+    val notes = semis.map { rootMidi + it }
+    // Bass clef when most of the scale is below middle C
+    val bass = notes.average() < 57
+    val bottomLine = if (bass) staffStep(43) else staffStep(64) // G2 / E4
+    val topLine = bottomLine + 8
+    val lowest = minOf(bottomLine, staffStep(notes.first()))
+    val highest = maxOf(topLine, staffStep(notes.last()))
+    // Fit the staff and any ledger lines into the height
+    val namesH = if (a.showNames) height * 0.18f else 0f
+    val half = (height - namesH) / (highest - lowest + 3).toFloat() // one letter step
+    val gap = half * 2
+    val r = half * 0.95f
+    private val startX = gap * 3.6f
+    private val step = (width - startX - gap) / notes.size
+    fun y(st: Int) = (height - namesH) - (st - lowest + 1.5f) * half
+    fun cx(i: Int) = startX + step * (i + 0.5f)
+
+    /** The step (line or space) at height [py]. */
+    fun stepAt(py: Float): Int = Math.round(lowest - 1.5f + ((height - namesH) - py) / half)
+}
+
+/** The plain note (no sharp) of a staff step, as a MIDI number. */
+private val STEP_SEMI = intArrayOf(0, 2, 4, 5, 7, 9, 11)
+private fun midiOfStep(st: Int): Int = (Math.floorDiv(st, 7) + 1) * 12 + STEP_SEMI[Math.floorMod(st, 7)]
+
+/**
+ * A tap on a note head: its index in the scale; a long press on a note head: that note, anywhere
+ * else on the staff: the plain note of that line or space. Both as the diagrams' touch gives them.
+ */
+@Composable
+private fun staffGestures(onTap: ((Int) -> Unit)?, onLongPress: ((Int) -> Unit)?, args: androidx.compose.runtime.State<StaffArgs>): Modifier {
+    if (onTap == null && onLongPress == null) return Modifier
+    val tap = rememberUpdatedState(onTap)
+    val long = rememberUpdatedState(onLongPress)
+    val haptic = LocalHapticFeedback.current
+    fun noteAt(g: StaffGeometry, p: Offset): Int? {
+        val i = g.notes.indices.minByOrNull { abs(g.cx(it) - p.x) } ?: return null
+        val c = Offset(g.cx(i), g.y(staffStep(g.notes[i])))
+        return if ((c - p).getDistance() <= g.r * 2.6f) i else null
+    }
+    return Modifier.pointerInput(Unit) {
+        detectTapGestures(
+            onTap = { p ->
+                val t = tap.value ?: return@detectTapGestures
+                val g = StaffGeometry(args.value, size.width.toFloat(), size.height.toFloat())
+                val i = noteAt(g, p) ?: return@detectTapGestures
+                val idx = args.value.scale.semitones.indexOf(g.semis[i])
+                if (idx >= 0) t(idx)
+            },
+            onLongPress = { p ->
+                val l = long.value ?: return@detectTapGestures
+                val g = StaffGeometry(args.value, size.width.toFloat(), size.height.toFloat())
+                val midi = noteAt(g, p)?.let { g.notes[it] } ?: midiOfStep(g.stepAt(p.y))
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                l(midi - g.rootMidi)
+            }
+        )
     }
 }
 
