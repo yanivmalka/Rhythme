@@ -30,6 +30,20 @@ class MicInput(
     private val onEnd: (Long, Double?) -> Unit
 ) {
     @Volatile var sensitivityDb = 14f
+    /** What counts as a press (SoundProfile.kt); null: any sound loud enough. */
+    @Volatile internal var profile: SoundProfile? = null
+    /**
+     * Calibrating: each sound heard is handed here (its bands and how far above the room's quiet it
+     * was, dB) on the main thread, and nothing is pressed meanwhile.
+     */
+    @Volatile internal var capture: ((FloatArray, Float) -> Unit)? = null
+    /** The last sound heard: whether it counted, and how alike it was to the profile (for the menu). */
+    @Volatile var lastAccepted = false
+        private set
+    @Volatile var lastMatch = 0f
+        private set
+    @Volatile var lastHeardAt = 0L
+        private set
     /** The level heard now and the room's quiet (dB), for the level meter in the menu. */
     @Volatile var levelDb = -90f
         private set
@@ -84,6 +98,10 @@ class MicInput(
         var aboveSteps = 0
         var belowSteps = 0
         var startAt = 0L
+        var silent = false        // a sound that doesn't count (or a hit already counted): wait for its end
+        var pendingSteps = -1     // a held sound waiting to show a pitch (-1: not waiting)
+        var hitHeld = false       // percussive: a hit started a note, the next hit ends it
+        var hitAt = 0L
         val pitches = ArrayList<Double>()
         val latency = (hop * 1000L / rate) // what one read lags behind the sound
         try {
@@ -113,6 +131,14 @@ class MicInput(
                     continue
                 }
                 floorLevelDb = floorDb.toFloat()
+                val prof = profile
+                val cap = capture
+                // A percussive note left open too long: the closing hit was missed
+                if (hitHeld && (cap != null || now - hitAt > MAX_HIT_NOTE_MS)) {
+                    hitHeld = false
+                    val t = now
+                    if (cap == null) main.post { onEnd(t, null) }
+                }
                 if (!on) {
                     if (db > floorDb + sens) {
                         if (++aboveSteps >= 2) { // two steps in a row: a sound, not a click of noise
@@ -121,32 +147,80 @@ class MicInput(
                             belowSteps = 0
                             startAt = now - latency // it began one step ago
                             pitches.clear()
-                            main.post { onStart(startAt) }
+                            pendingSteps = -1
+                            val bands = if (cap != null || prof?.shape != null) Spectrum.bands(window, rate) else null
+                            val match = if (bands != null && prof != null) prof.match(bands) else 1f
+                            val ok = prof == null || bands == null || prof.accepts(bands)
+                            lastMatch = match
+                            lastHeardAt = now
+                            when {
+                                cap != null -> { // calibrating: hand it over, press nothing
+                                    silent = true
+                                    lastAccepted = true
+                                    val above = (db - floorDb).toFloat()
+                                    val b = bands!!
+                                    main.post { cap(b, above) }
+                                }
+                                !ok -> { silent = true; lastAccepted = false }
+                                prof != null && prof.source.percussive -> {
+                                    // A hit: the first one starts the note, the next one ends it
+                                    silent = true
+                                    lastAccepted = true
+                                    val t = startAt
+                                    if (!hitHeld) { hitHeld = true; hitAt = t; main.post { onStart(t) } }
+                                    else { hitHeld = false; main.post { onEnd(t, null) } }
+                                }
+                                prof != null && prof.source.pitched -> { silent = false; pendingSteps = 0 } // a pitch must show first
+                                else -> {
+                                    silent = false
+                                    lastAccepted = true
+                                    val t = startAt
+                                    main.post { onStart(t) }
+                                }
+                            }
                         }
                     } else {
                         aboveSteps = 0
                         floorDb += (db - floorDb) * 0.05 // the room's quiet, learned slowly
                     }
                 } else {
-                    pitchOf(window, rate)?.let { pitches.add(it) }
+                    val pitch = if (!silent) pitchOf(window, rate) else null
+                    pitch?.let { pitches.add(it) }
+                    if (pendingSteps >= 0) {
+                        if (pitch != null) { // it has a pitch: a played or sung note after all
+                            pendingSteps = -1
+                            lastAccepted = true
+                            val t = startAt
+                            main.post { onStart(t) }
+                        } else if (++pendingSteps >= PITCH_WAIT_STEPS) { // no pitch: not a note
+                            pendingSteps = -1
+                            silent = true
+                            lastAccepted = false
+                        }
+                    }
                     onSteps++
                     // A "sound" that never ends is the room (a fan, the app's own music from the
                     // speaker): it was taken for a note. Let it go and learn it as the new quiet.
                     val stuck = onSteps * hop * 1000L / rate > MAX_SOUND_MS
                     if (stuck) floorDb = db
                     if (stuck || db < floorDb + sens * 0.5) {
-                        if (stuck || ++belowSteps >= 4) { // ~50 ms of quiet: it has ended
+                        if (stuck || ++belowSteps >= (if (silent) 2 else 4)) { // ~50 ms of quiet: it has ended
                             on = false
                             aboveSteps = 0
-                            val endAt = now - belowSteps * latency
-                            val hz = if (pitches.size >= 3) pitches.sorted()[pitches.size / 2] else null
-                            main.post { onEnd(endAt, hz) }
+                            val wasSilent = silent || pendingSteps >= 0
+                            silent = false
+                            pendingSteps = -1
+                            if (!wasSilent) {
+                                val endAt = now - belowSteps * latency
+                                val hz = if (pitches.size >= 3) pitches.sorted()[pitches.size / 2] else null
+                                main.post { onEnd(endAt, hz) }
+                            }
                         }
                     } else belowSteps = 0
                 }
             }
         } finally {
-            if (on) {
+            if ((on && !silent && pendingSteps < 0) || hitHeld) {
                 val t = SystemClock.uptimeMillis()
                 main.post { onEnd(t, null) }
             }
@@ -160,6 +234,10 @@ class MicInput(
         private const val CALIBRATE_STEPS = 25
         /** No sung or played note lasts this long: past it, the "sound" is the room. */
         private const val MAX_SOUND_MS = 6000L
+        /** A held sound has this many steps (~70 ms) to show a pitch, or it isn't a note. */
+        private const val PITCH_WAIT_STEPS = 6
+        /** A note started by a hit (a clap) that no second hit ended by then is let go. */
+        private const val MAX_HIT_NOTE_MS = 5000L
         /**
          * The pitch of [x] (autocorrelation with the YIN normalization), 70..1200 Hz, or null when the
          * sound has no clear pitch.

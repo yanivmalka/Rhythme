@@ -336,6 +336,9 @@ class PlaySettings(private val prefs: SharedPreferences) {
     /** The scale diagram shows one instrument at a time: the guitar (true) or the piano (false). */
     private val diagramGuitarState = mutableStateOf(prefs.getBoolean("diagram_guitar", false))
     var diagramGuitar: Boolean get() = diagramGuitarState.value; set(v) { diagramGuitarState.value = v; prefs.edit().putBoolean("diagram_guitar", v).apply() }
+    /** On the piano diagram the sounding key itself lights up and goes down (else a glowing dot). */
+    private val diagramLitKeyState = mutableStateOf(prefs.getBoolean("diagram_lit_key", false))
+    var diagramLitKey: Boolean get() = diagramLitKeyState.value; set(v) { diagramLitKeyState.value = v; prefs.edit().putBoolean("diagram_lit_key", v).apply() }
     /** Octaves up (+) or down (-) from the 4th octave for the held note and its scale, [OCTAVE_RANGE]. */
     private val octaveState = mutableIntStateOf(prefs.getInt("octave_shift", 0).coerceIn(OCTAVE_RANGE))
     var octaveShift: Int get() = octaveState.intValue; set(v) { octaveState.intValue = v.coerceIn(OCTAVE_RANGE); prefs.edit().putInt("octave_shift", octaveState.intValue).apply() }
@@ -369,6 +372,25 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private val micSensState = mutableIntStateOf(prefs.getInt("mic_sensitivity", 14).coerceIn(6, 30))
     /** How much louder than the room's quiet a sound must be to count (dB): lower = more sensitive. */
     var micSensitivity: Int get() = micSensState.intValue; set(v) { micSensState.intValue = v.coerceIn(6, 30); prefs.edit().putInt("mic_sensitivity", micSensState.intValue).apply() }
+    private val micSourceState = mutableStateOf(
+        MicSource.entries.firstOrNull { it.name == prefs.getString("mic_source", null) } ?: MicSource.ANY
+    )
+    /** What kind of sound the microphone takes for a press (clap, voice, an instrument …). */
+    internal var micSource: MicSource get() = micSourceState.value; set(v) { micSourceState.value = v; prefs.edit().putString("mic_source", v.name).apply() }
+    private val micCalVersion = mutableIntStateOf(0) // bumped on each new calibration, so readers see it
+    /** The sound profile for [micSource]: the player's own recording when calibrated, else the usual one. */
+    internal val micProfile: SoundProfile?
+        get() {
+            micCalVersion.intValue
+            val src = micSource
+            if (src == MicSource.ANY) return null
+            return SoundProfile.decode(prefs.getString("mic_cal_${src.name}", ""), src)
+        }
+    /** Keeps a calibration for the current kind of sound (null: back to the usual one). */
+    internal fun saveMicCalibration(p: SoundProfile?) {
+        prefs.edit().putString("mic_cal_${micSource.name}", p?.encode() ?: "").apply()
+        micCalVersion.intValue++
+    }
     private val pitchCheckState = mutableStateOf(prefs.getBoolean("pitch_check", true))
     /** A sung or played note is checked against the note it should be. */
     var pitchCheck: Boolean get() = pitchCheckState.value; set(v) { pitchCheckState.value = v; prefs.edit().putBoolean("pitch_check", v).apply() }
@@ -1386,6 +1408,7 @@ fun RhythmPlayScreen(
     DisposableEffect(micActive) {
         val mic = if (micActive) MicInput(onStart = { onMicStart(it) }, onEnd = { t, hz -> onMicEnd(t, hz) }) else null
         mic?.sensitivityDb = settings.micSensitivity.toFloat()
+        mic?.profile = settings.micProfile
         mic?.start()
         micRef[0] = mic
         onDispose {
@@ -1410,6 +1433,9 @@ fun RhythmPlayScreen(
         }
     }
     LaunchedEffect(settings.micSensitivity) { micRef[0]?.sensitivityDb = settings.micSensitivity.toFloat() }
+    // Another kind of sound, or a new calibration: the microphone listens for it at once
+    val micProfileNow = settings.micProfile
+    LaunchedEffect(micProfileNow?.encode(), settings.micSource) { micRef[0]?.profile = micProfileNow }
 
     // Every button answers its press with a soft tap and a short buzz (as the sound and vibration
     // toggles allow), so a press is felt and heard, not only seen
@@ -1543,6 +1569,7 @@ fun RhythmPlayScreen(
                                 Text(stringResource(R.string.mic_denied), fontSize = 13.sp, color = Miss, modifier = Modifier.padding(top = 4.dp))
                             }
                             MicLevelMeter(micRef, settings.micSensitivity, active = micActive)
+                            MicSoundPanel(settings, micRef, active = micActive)
                             Text(stringResource(R.string.mic_sensitivity), fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
                             Slider(
                                 value = (36 - settings.micSensitivity).toFloat(), // right = more sensitive
@@ -1749,7 +1776,8 @@ fun RhythmPlayScreen(
                         baseHz = settings.baseHz,
                         live = isPlaying,
                         onLiveNoteTap = { jumpToNote(it) },
-                        onPickRoot = { pickRoot(it) }
+                        onPickRoot = { pickRoot(it) },
+                        litKey = settings.diagramLitKey
                     )
                 }
                 if (showScaleDialog) {
@@ -1764,7 +1792,9 @@ fun RhythmPlayScreen(
                         live = isPlaying, // playing: show what plays, bigger
                         liveNote = liveNote,
                         onLiveNoteTap = { jumpToNote(it) },
-                        onPickRoot = { pickRoot(it) }
+                        onPickRoot = { pickRoot(it) },
+                        litKey = settings.diagramLitKey,
+                        onLitKeyChange = { settings.diagramLitKey = it }
                     ) { showScaleDialog = false }
                 }
 
