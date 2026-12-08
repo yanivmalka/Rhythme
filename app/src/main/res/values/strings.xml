@@ -407,4 +407,6 @@
     <string name="bg_demo_suffix"> · imitate</string>
     <string name="bg_resume">Play on</string>
     <string name="bg_pause">Pause</string>
+    <string name="staff_faster">faster</string>
+    <string name="staff_slower">slower</string>
 </resources>

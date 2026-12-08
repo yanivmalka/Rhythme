@@ -705,7 +705,7 @@ internal fun ScaleDiagramCard(
     Column(modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         Box(Modifier.fillMaxWidth()) {
             if (staff) { // an instrument with no picture of its own: the notes on a staff
-                StaffDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale), onNoteTap = onTap, onNoteLongPress = onLong)
+                StaffDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, rhythm = if (live && !previewing) note?.rhythm else null, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale), onNoteTap = onTap, onNoteLongPress = onLong)
             } else if (guitar) {
                 GuitarDiagram(scale, pitchIndex, current, showNames = names, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(84.dp * sizeScale), onNoteTap = onTap, onNoteLongPress = onLong)
             } else {
@@ -900,7 +900,7 @@ internal fun ScaleDiagramDialog(
                         if (live) liveNote?.technique?.let { TechniqueTag(it) }
                     }
                     if (onStaff) {
-                        StaffDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 200.dp else 170.dp), onNoteTap = onTap, onNoteLongPress = onLong)
+                        StaffDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, rhythm = if (live) liveNote?.rhythm else null, modifier = Modifier.fillMaxWidth().height(if (live) 200.dp else 170.dp), onNoteTap = onTap, onNoteLongPress = onLong)
                     } else if (guitar) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = names, onClick = withTap { names = true }, label = { Text(stringResource(R.string.sd_names)) })
