@@ -174,6 +174,8 @@ internal fun withTap(f: () -> Unit): () -> Unit {
 internal const val FAST_LIGHT_MS = 350L
 /** Held against the end of a slide's range, the "wall" knocks again only this often. */
 internal const val LIMIT_REPEAT_MS = 900L
+/** Note + rest shorter than this: too quick for the ring that closes in before each press. */
+internal const val PRESS_RING_MIN_CYCLE_MS = 700L
 /** Imitate mode: a note + rest this short or shorter, and the ring turns once a bar instead of once a note. */
 internal const val DEMO_BAR_RING_MS = 700L
 /** No press for this long while the music plays: the player is only listening. */
@@ -2419,7 +2421,8 @@ fun RhythmPlayScreen(
                         // ...and between notes, the same ring shows the next press coming: it closes in
                         // over the rest and lights up green when it is time to press
                         val g = if (isPlaying && !isHolding && !adjusting) guideAt(t) else null
-                        if (g != null && t >= g.at) {
+                        // With no rest (legato), or notes too quick to wait for, no press ring at all
+                        if (g != null && t >= g.at && g.restMs > 0 && g.cycleMs >= PRESS_RING_MIN_CYCLE_MS) {
                             val pos = (t - g.at) % g.cycleMs
                             val tol = maxOf(80L, g.noteMs / 5)
                             // Due: the note that started just now (still in time), else the next one
