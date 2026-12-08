@@ -1068,7 +1068,14 @@ fun RhythmPlayScreen(
         val first = when {
             beatStartAt > now -> beatStartAt.toDouble()
             lastBeatAt > 0 && beatInBar >= 0 && lastBeatAt + interval > now -> lastBeatAt + interval
-            else -> now.toDouble()
+            // A fresh start: on the guide's own grid, so the clicks and the notes are one. (Play by a
+            // press puts the guide at the moment of the touch, a little before this runs: then
+            // beat 1 is that moment, not a few frames later.)
+            else -> guideAt(now)?.let { a ->
+                val since = (now - a.at).toDouble()
+                val k = kotlin.math.floor(since / interval)
+                a.at + (if (since - k * interval < interval * 0.3) k else k + 1) * interval
+            } ?: now.toDouble()
         }
         var n = 0
         var bar = 0
@@ -1230,13 +1237,20 @@ fun RhythmPlayScreen(
         val vary = RhythmVary(timeSignature, playBpm, targetMs, restMs)
         val pulse = timeSignature.pulseMs(playBpm)
         val barMs = pulse * timeSignature.pulsesPerBar
-        while (lastBeatAt <= 0L || beatInBar < 0) delay(20) // the beat sets the bars
-        // The next bar's beat 1 that is still to come
-        var next = lastBeatAt + (timeSignature.pulsesPerBar - beatInBar) * pulse
-        while (next < SystemClock.uptimeMillis()) next += barMs
+        var next = -1.0 // beat 1 of the next bar to plan
         while (true) {
+            // The bars are the metronome's: read from the beat every time, so that if the beat starts
+            // again (a change, a restart) the plan moves onto its new grid instead of drifting off it
+            if (lastBeatAt > 0L && beatInBar >= 0) {
+                val barStart = lastBeatAt - beatInBar * pulse
+                val off = Math.floorMod((next - barStart).toLong(), barMs.toLong().coerceAtLeast(1L))
+                if (next < 0 || (off > 20 && off < barMs - 20)) {
+                    next = barStart + barMs
+                    while (next < SystemClock.uptimeMillis()) next += barMs
+                }
+            }
             val ahead = (1f - GRAPH_NOW_AT) * currentWindowMs + barMs
-            while (next < SystemClock.uptimeMillis() + ahead) {
+            while (next >= 0 && next < SystemClock.uptimeMillis() + ahead) {
                 vary.nextBar(next).forEach { setAnchor(it) }
                 varied[0] = true
                 next += barMs
