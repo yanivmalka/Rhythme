@@ -56,13 +56,23 @@ object BackgroundPlayback {
         }
     }
 
+    /**
+     * Back in the app: the notification goes. Sent to the service as a command (not stopService),
+     * so a start still on its way is first completed and then ended: a foreground service stopped
+     * before it showed its notification makes Android close the app.
+     */
     fun stop(context: Context) {
         active = false
         paused = false
-        context.stopService(Intent(context, PlaybackService::class.java))
+        try {
+            context.startService(Intent(context, PlaybackService::class.java).setAction(ACTION_DISMISS))
+        } catch (e: Exception) { // not allowed now: stop it the plain way
+            context.stopService(Intent(context, PlaybackService::class.java))
+        }
     }
 
     internal const val EXTRA_BPM = "bpm"
+    internal const val ACTION_DISMISS = "com.example.rhythme.DISMISS"
 }
 
 /** The notification's view of the practice: the scale and its root, the rhythm, the note sounding now. */
@@ -97,6 +107,13 @@ class PlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            BackgroundPlayback.ACTION_DISMISS -> {
+                // Back in the app: the notification goes, the music plays on in the app
+                handler.removeCallbacks(ticker)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
             ACTION_STOP -> {
                 // The notification's Stop: the practice stops, and so does this
                 handler.removeCallbacks(ticker)
