@@ -34,6 +34,15 @@ internal class RhythmVary(
     private var barInPhrase = 0
     /** The player's own note (with its rest), in quarters: the changes stay close to it. */
     private val home = baseCycle / quarterMs
+    /**
+     * The chosen note fills a bar exactly, in whole notes no longer than a beat: only then can bars
+     * be varied and come back to it, with every note whole. (A dotted quarter in 4/4 runs across the
+     * bar lines: restarting it on each bar would cut a note short, unmarked; so it is not varied.)
+     */
+    private val evenBar = home <= group + 1e-6 &&
+        kotlin.math.abs(ts.barQuarters / home - Math.round(ts.barQuarters / home)) < 1e-6
+    /** The chosen rhythm is already playing: a home bar adds nothing (no restart, no cut note). */
+    private var homePlaying = true
     /** After a start or a change by the player, the chosen rhythm is heard a while before it varies. */
     private var warmup = 1
     /** Only notes from half to twice the chosen one: what was chosen (and shown while dragging) stays what is heard. */
@@ -96,17 +105,25 @@ internal class RhythmVary(
         return out
     }
 
+    /** A bar of the chosen rhythm: from its beat 1 if a varied bar came before, else it simply goes on. */
+    private fun homeBar(at: Double): List<GuideAnchor> {
+        if (homePlaying) return emptyList()
+        homePlaying = true
+        return listOf(GuideAnchor(at.toLong(), baseNoteMs, baseRestMs))
+    }
+
     /**
      * The guide for the bar that starts at [at] (its beat 1): stretches of one note each, marked
      * faster (+1) or slower (-1) than the player's own note, so the graph can color them.
      */
     fun nextBar(at: Double): List<GuideAnchor> {
         val n = barInPhrase
-        // A note longer than a beat: nothing to vary inside the beats, the chosen rhythm plays on
-        if (home > group + 1e-6) return listOf(GuideAnchor(at.toLong(), baseNoteMs, baseRestMs))
-        if (warmup > 0) { warmup--; return listOf(GuideAnchor(at.toLong(), baseNoteMs, baseRestMs)) }
+        // Not evenly in the bar: the chosen rhythm plays on untouched
+        if (!evenBar) return emptyList()
+        if (warmup > 0) { warmup--; return homeBar(at) }
         barInPhrase = (barInPhrase + 1) % 4
-        if (n == 0) return listOf(GuideAnchor(at.toLong(), baseNoteMs, baseRestMs)) // home
+        if (n == 0) return homeBar(at)
+        homePlaying = false
         val level = when (n) {
             1 -> rnd.nextInt(0, 2)
             2 -> rnd.nextInt(1, 3)
