@@ -406,4 +406,8 @@
     <string name="staff_faster">מהיר יותר</string>
     <string name="staff_slower">איטי יותר</string>
     <string name="free_melody">נעימה חופשית: עלייה וירידה חלקיות במשפטים</string>
+    <string name="crash_title">האפליקציה נסגרה בגלל באג</string>
+    <string name="crash_body">זה מה שהשתבש. אפשר לשתף את זה כדי שיתוקן (שום דבר לא נשלח מעצמו).</string>
+    <string name="crash_share">שתף</string>
+    <string name="crash_close">סגור</string>
 </resources>

@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this) // a crash is kept, and offered for sharing at the next start
         hapticManager = HapticManager(this)
         audioManager = AudioManager()
         audioManager.loadSamples(assets) // recordings of the real instruments
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
                         val scope = rememberCoroutineScope()
                         val updates = remember { UpdateController(this@MainActivity) }
                         LaunchedEffect(Unit) { updates.check(silent = true) } // offer a newer GitHub build
+                        CrashReportDialog() // after a crash: what went wrong, to share
 
                         fun goPlay(screen: Screen.Play) { lastPlay = screen; currentScreen = screen }
 

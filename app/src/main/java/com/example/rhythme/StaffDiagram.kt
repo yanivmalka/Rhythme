@@ -50,7 +50,8 @@ internal fun StaffDiagram(
     /** The sounding note's length: it is written with its value (stem, flags, dot), and a change of rhythm is colored. */
     rhythm: NoteRhythm? = null,
     onNoteTap: ((Int) -> Unit)? = null,
-    onNoteLongPress: ((Int) -> Unit)? = null
+    onNoteLongPress: ((Int) -> Unit)? = null,
+    onEmptyTap: (() -> Unit)? = null
 ) {
     val measurer = rememberTextMeasurer()
     val fasterTag = stringResource(R.string.staff_faster)
@@ -60,7 +61,7 @@ internal fun StaffDiagram(
     val ink = Ink
     val inFigure = figure.map { Math.floorMod(it, 12) }.toSet()
     val args = rememberUpdatedState(StaffArgs(scale, pitchIndex, octaveShift, showNames))
-    val tapMod = staffGestures(onNoteTap, onNoteLongPress, args)
+    val tapMod = staffGestures(onNoteTap, onNoteLongPress, onEmptyTap, args)
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { // music reads left to right
         Canvas(modifier.then(tapMod)) {
             val geo = StaffGeometry(StaffArgs(scale, pitchIndex, octaveShift, showNames), size.width, size.height)
@@ -114,7 +115,7 @@ internal fun StaffDiagram(
                             (if (rhythm.change > 0) "▲ " else "▼ ") + (if (rhythm.change > 0) fasterTag else slowerTag),
                             TextStyle(color = tint, fontSize = (gap * 0.9f / density).coerceIn(8f, 13f).sp, fontWeight = FontWeight.Bold)
                         )
-                        val tx = (cx - tag.size.width / 2f).coerceIn(0f, size.width - tag.size.width)
+                        val tx = (cx - tag.size.width / 2f).coerceAtMost(size.width - tag.size.width).coerceAtLeast(0f)
                         drawText(tag, topLeft = Offset(tx, 0f))
                     }
                 }
@@ -164,8 +165,9 @@ private fun midiOfStep(st: Int): Int = (Math.floorDiv(st, 7) + 1) * 12 + STEP_SE
  * else on the staff: the plain note of that line or space. Both as the diagrams' touch gives them.
  */
 @Composable
-private fun staffGestures(onTap: ((Int) -> Unit)?, onLongPress: ((Int) -> Unit)?, args: androidx.compose.runtime.State<StaffArgs>): Modifier {
-    if (onTap == null && onLongPress == null) return Modifier
+private fun staffGestures(onTap: ((Int) -> Unit)?, onLongPress: ((Int) -> Unit)?, onEmpty: (() -> Unit)?, args: androidx.compose.runtime.State<StaffArgs>): Modifier {
+    if (onTap == null && onLongPress == null && onEmpty == null) return Modifier
+    val empty = rememberUpdatedState(onEmpty)
     val tap = rememberUpdatedState(onTap)
     val long = rememberUpdatedState(onLongPress)
     val haptic = LocalHapticFeedback.current
@@ -177,9 +179,10 @@ private fun staffGestures(onTap: ((Int) -> Unit)?, onLongPress: ((Int) -> Unit)?
     return Modifier.pointerInput(Unit) {
         detectTapGestures(
             onTap = { p ->
-                val t = tap.value ?: return@detectTapGestures
                 val g = StaffGeometry(args.value, size.width.toFloat(), size.height.toFloat())
-                val i = noteAt(g, p) ?: return@detectTapGestures
+                val i = noteAt(g, p)
+                val t = tap.value
+                if (i == null || t == null) { empty.value?.invoke(); return@detectTapGestures } // off the notes: enlarge
                 val idx = args.value.scale.semitones.indexOf(g.semis[i])
                 if (idx >= 0) t(idx)
             },

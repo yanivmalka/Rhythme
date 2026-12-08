@@ -113,10 +113,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -750,7 +747,6 @@ fun RhythmPlayScreen(
     var showScaleDialog by remember { mutableStateOf(false) }
     var restOpen by remember { mutableStateOf(false) } // the row of rests under the note row
     var graphMenu by remember { mutableStateOf(false) }
-    var graphBig by remember { mutableStateOf(false) } // a tap on the graph: the same graph, enlarged
     var tempoOpen by remember { mutableStateOf(false) } // the vertical tempo slider
     // Showing the piano or the guitar also plays that instrument; picking one of them as the
     // sound shows it on the diagram
@@ -1967,7 +1963,8 @@ fun RhythmPlayScreen(
                         live = isPlaying,
                         onLiveNoteTap = { jumpToNote(it) },
                         onPickRoot = { pickRoot(it) },
-                        litKey = settings.diagramLitKey
+                        litKey = settings.diagramLitKey,
+                        onEnlarge = { showScaleDialog = true } // a tap off the notes: the enlarged diagram
                     )
                 }
                 if (showScaleDialog) {
@@ -2481,7 +2478,7 @@ fun RhythmPlayScreen(
                     }
                     // A long press on the graph: the running man, and whether the pulse fades. The man
                     // also has his own small button at the graph's right end.
-                    // The graph itself: here (small) and, after a tap, again in an enlarged window
+                    // The graph itself ([big]: drawn a second time elsewhere, where it only draws the man)
                     val liveGraph: @Composable (Modifier, Boolean) -> Unit = { graphModifier, big ->
                         LiveGraph(
                             now = now,
@@ -2516,31 +2513,6 @@ fun RhythmPlayScreen(
                             },
                             modifier = graphModifier
                         )
-                    }
-                    if (graphBig) Dialog(
-                        onDismissRequest = { graphBig = false },
-                        properties = DialogProperties(usePlatformDefaultWidth = false)
-                    ) {
-                        // No dimming: the small graph at the bottom stays in sight. The enlarged one
-                        // sits at the top, a little see-through; a tap anywhere (or Back) closes it
-                        (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .clickable(interactionSource = null, indication = null) { graphBig = false },
-                            contentAlignment = Alignment.TopCenter
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 56.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
-                                    .padding(vertical = 16.dp)
-                            ) {
-                                liveGraph(Modifier.fillMaxWidth().height(260.dp).padding(horizontal = 12.dp), true)
-                            }
-                        }
                     }
                     Box {
                         liveGraph(
@@ -2621,7 +2593,7 @@ fun RhythmPlayScreen(
                                     indication = null,
                                     onLongClickLabel = stringResource(R.string.cd_cue_levels),
                                     onLongClick = { graphMenu = true },
-                                    onClick = { graphBig = true }
+                                    onClick = {}
                                 ),
                             false
                         )

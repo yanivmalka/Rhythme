@@ -69,6 +69,10 @@ internal class StageShow(private val rnd: Random = Random) {
     private val last = arrayOf(Spot(0.5f, 0f), Spot(-0.05f, 0f))
     private val from = arrayOf(Spot(0.5f, 0f), Spot(-0.05f, 0f))
     private var started = false
+    // The show's own count of steps (see drawShow)
+    private var refAt = Long.MIN_VALUE
+    private var refCycle = 0L
+    private var refBeat = 0.0
 
     /** Where the first man is now: share of the width, and height above the floor in man-heights. */
     val leadSx: Float get() = last[0].sx
@@ -136,7 +140,16 @@ internal class StageShow(private val rnd: Random = Random) {
     fun DrawScope.drawShow(now: Long, guide: GuideAnchor?, floorY: Float, h: Float, lead: Color, mate: Color) {
         val g = guide ?: return
         val cycle = g.cycleMs.coerceAtLeast(1L)
-        val u = ((now - g.at).coerceAtLeast(0L)).toDouble() / cycle
+        // One count of steps that runs on and on: the clock it gets restarts at every bar (and at a
+        // change of tempo), and the show must not jump or stand still there. The count is kept on
+        // the clicks' grid, and only rebased (continuing from where it was) when the tempo changes.
+        if (refCycle != cycle || refAt == Long.MIN_VALUE) {
+            val grid = g.at + Math.floorDiv(now - g.at, cycle) * cycle // the last click
+            refBeat = if (refAt == Long.MIN_VALUE) 0.0 else kotlin.math.round(refBeat + (grid - refAt).toDouble() / refCycle)
+            refAt = grid
+            refCycle = cycle
+        }
+        val u = (refBeat + (now - refAt).toDouble() / cycle).coerceAtLeast(0.0)
         val beat = u.toLong()
         val sb = stepBeats(cycle)
         if (!withLead && !withMate) return
