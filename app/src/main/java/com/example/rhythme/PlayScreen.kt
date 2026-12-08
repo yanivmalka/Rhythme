@@ -110,8 +110,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -2411,17 +2413,25 @@ fun RhythmPlayScreen(
                         onDismissRequest = { graphBig = false },
                         properties = DialogProperties(usePlatformDefaultWidth = false)
                     ) {
-                        // Live, on the same clock; a tap (or Back) closes it
+                        // No dimming: the small graph at the bottom stays in sight. The enlarged one
+                        // sits at the top, a little see-through; a tap anywhere (or Back) closes it
+                        (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
                         Box(
                             Modifier
-                                .fillMaxWidth()
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surface)
-                                .clickable(interactionSource = null, indication = null) { graphBig = false }
-                                .padding(vertical = 16.dp)
+                                .fillMaxSize()
+                                .clickable(interactionSource = null, indication = null) { graphBig = false },
+                            contentAlignment = Alignment.TopCenter
                         ) {
-                            liveGraph(Modifier.fillMaxWidth().height(260.dp).padding(horizontal = 12.dp), true)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 56.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
+                                    .padding(vertical = 16.dp)
+                            ) {
+                                liveGraph(Modifier.fillMaxWidth().height(260.dp).padding(horizontal = 12.dp), true)
+                            }
                         }
                     }
                     Box {
