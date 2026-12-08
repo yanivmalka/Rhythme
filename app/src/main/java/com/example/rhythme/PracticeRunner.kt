@@ -704,24 +704,12 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     }
 
     /**
-     * Every few seconds of auto mode the cast changes, freely: both on the stage (a game for two),
-     * one on the stage and the other on the waves, or both back on the waves for a while.
+     * Auto mode: the whole show is on the stage, free of the "now" line (and of the mate's dashed
+     * line): the first man, and his mate when the pair is on, perform across the whole width and
+     * never go back to the waves at the line until the player presses again.
      */
     private fun planSegment(now: Long) {
-        var lead = showOn
-        var mate = mateOnStage
-        for (tries in 0 until 4) {
-            val r = rnd.nextFloat()
-            if (!duo) { lead = r < 0.7f; mate = false }
-            else when {
-                r < 0.4f -> { lead = true; mate = true }
-                r < 0.6f -> { lead = true; mate = false }
-                r < 0.8f -> { lead = false; mate = true }
-                else -> { lead = false; mate = false }
-            }
-            if (lead != showOn || mate != mateOnStage) break
-        }
-        recast(now, lead, mate)
+        recast(now, true, duo)
     }
 
     /** Puts [lead] / [mate] on the stage (true) or the waves (false); whoever joins the stage runs in from where he is. */

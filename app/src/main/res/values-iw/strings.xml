@@ -390,4 +390,5 @@
     <string name="mic_heard_no">לא זוהה ✗ (דמיון %1$d%%)</string>
     <string name="listen_rich">מוזיקה מורכבת בהקשבה בלבד</string>
     <string name="listen_rich_hint">כשלא לוחצים כמה שניות, המנגינה מתנגנת במלוא העושר: ארפג\'ים, היפוכים ומעברי אוקטבה. לחיצה מחזירה לרמה שלך.</string>
+    <string name="rhythm_vary">החלפת קצבים אוטומטית (בחיקוי)</string>
 </resources>
