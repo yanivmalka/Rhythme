@@ -28,6 +28,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -303,6 +304,7 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private val restPitchState = mutableIntStateOf(prefs.getInt("rest_pitch", DEFAULT_PITCH).coerceIn(AUTO_PITCH, PITCHES_HZ.lastIndex))
     private val touchPitchState = mutableIntStateOf(prefs.getInt("touch_pitch", DEFAULT_PITCH).coerceIn(AUTO_PITCH, PITCHES_HZ.lastIndex))
     private val scaleAutoState = mutableStateOf(prefs.getBoolean("scale_auto", false))
+    private val keyAtTurnsState = mutableStateOf(prefs.getBoolean("key_at_turns", true))
     private val lightLevelState = mutableIntStateOf(prefs.getInt("light_level", 100).coerceIn(10, 100))
     private val freeStarsState = mutableIntStateOf(prefs.getInt("free_stars", 0))
     private val vibStrength = mutableIntStateOf(prefs.getInt("vibration_strength", 100).coerceIn(10, 100))
@@ -371,6 +373,8 @@ class PlaySettings(private val prefs: SharedPreferences) {
     /** The octave number shown to the player (C4 = middle C). */
     val octaveNumber: Int get() = 4 + octaveShift + if (pitchIndex == PITCHES_HZ.lastIndex) 1 else 0
     var scaleAuto: Boolean get() = scaleAutoState.value; set(v) { scaleAutoState.value = v; prefs.edit().putBoolean("scale_auto", v).apply() }
+    /** The automatic changes (scale, note, octave) may come at the end of a way up as well as of a way down. */
+    var keyAtTurns: Boolean get() = keyAtTurnsState.value; set(v) { keyAtTurnsState.value = v; prefs.edit().putBoolean("key_at_turns", v).apply() }
     /** How bright the pad's light gets, 10..100 percent. */
     var lightLevel: Int get() = lightLevelState.intValue; set(v) { lightLevelState.intValue = v; prefs.edit().putInt("light_level", v).apply() }
     private val themeModeState = mutableStateOf(ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme_mode", null) } ?: ThemeMode.SYSTEM)
@@ -763,6 +767,15 @@ fun RhythmPlayScreen(
         val period = if (sc.semitones.size < 2) 8 else 2 * (sc.semitones.size - 1) // one note only: rounds of 8
         return period * scalePasses[0]
     }
+    // "At the turns": the change may also come at the top, after a way up (the new key then comes
+    // down from its own top), not only back at the bottom. Counted in ways up or down (1 to 3).
+    val turnHalves = remember { intArrayOf(kotlin.random.Random.nextInt(1, 4)) }
+    /** The key changes now (before the next note): the walk has come far enough. */
+    fun changeDue(): Boolean =
+        (if (settings.keyAtTurns && anyAuto()) melody.atTurn(settings.scale, turnHalves[0]) else null) ?: (scaleStep[0] >= passEnd())
+    fun nearChange(): Boolean =
+        (if (settings.keyAtTurns && anyAuto() && settings.scale.semitones.size >= 2) melody.stepsToTurn(settings.scale, turnHalves[0]) <= 4 else null)
+            ?: (scaleStep[0] >= passEnd() - 4)
     /** Back to the first note of the scale; nothing planned. */
     fun resetWalk() {
         scaleStep[0] = 0
@@ -778,7 +791,8 @@ fun RhythmPlayScreen(
     }
     fun onlyListening(): Boolean = isPlaying && !isHolding && SystemClock.uptimeMillis() - lastPressAt[0] >= LISTEN_ONLY_AFTER_MS
     fun nextNoteHz(): Double {
-        if (scaleStep[0] >= passEnd()) {
+        if (changeDue()) {
+            val fromTop = settings.keyAtTurns && anyAuto() && melody.justAtTop(settings.scale)
             val k = pendingKey[0]
             if (k != null && anyAuto() && k != currentKey()) {
                 autoKey[0] = k
@@ -790,7 +804,8 @@ fun RhythmPlayScreen(
             pendingLeadHz = null
             scaleStep[0] = 0
             scalePasses[0] = kotlin.random.Random.nextInt(2, 5)
-            melody.reset() // the new key starts from its first note
+            turnHalves[0] = kotlin.random.Random.nextInt(1, 4)
+            melody.reset(fromTop, settings.scale) // the new key starts from its first note, or from its top after a way up
         }
         scaleStep[0]++
         val semi = melody.next(
@@ -798,12 +813,12 @@ fun RhythmPlayScreen(
             if (settings.listenRichMusic && onlyListening()) MUSIC_LEVELS else musicLevel.level,
             canUp = settings.octaveShift < OCTAVE_RANGE.last,
             canDown = settings.octaveShift > OCTAVE_RANGE.first,
-            nearEnd = scaleStep[0] >= passEnd() - 4
+            nearEnd = nearChange()
         )
         liveNote = melody.current
         val hz = settings.baseHz * Math.pow(2.0, semi / 12.0)
         // The next note starts a new key: plan it now, so its leading tone can sound in this note's rest
-        if (anyAuto() && scaleStep[0] >= passEnd() && pendingKey[0] == null) {
+        if (anyAuto() && changeDue() && pendingKey[0] == null) {
             val k = nextKey(currentKey(), settings.scaleAuto, settings.noteAuto, settings.octaveAuto, settings.harmonicMoves, octaveDir)
             pendingKey[0] = k
             pendingLeadHz = if (settings.harmonicMoves) k.leadingToneHz else null
@@ -1843,14 +1858,18 @@ fun RhythmPlayScreen(
                         settings.scale, settings.scaleAuto, settings.harmonicMoves,
                         onSelect = { settings.scale = it; restartFromTop() },
                         onAuto = { settings.scaleAuto = it },
-                        onHarmonic = { settings.harmonicMoves = it }
+                        onHarmonic = { settings.harmonicMoves = it },
+                        turns = settings.keyAtTurns,
+                        onTurns = { settings.keyAtTurns = it }
                     )
                     if (!rtl) lockButton()
                     StartNotePicker(
                         pitchIndex, settings.noteAuto, settings.harmonicMoves,
                         onSelect = { pitchIndex = it; restartFromTop() },
                         onAuto = { settings.noteAuto = it },
-                        onHarmonic = { settings.harmonicMoves = it }
+                        onHarmonic = { settings.harmonicMoves = it },
+                        turns = settings.keyAtTurns,
+                        onTurns = { settings.keyAtTurns = it }
                     )
                     OctaveStepper(
                         octave = settings.octaveNumber,
@@ -1861,7 +1880,9 @@ fun RhythmPlayScreen(
                         auto = settings.octaveAuto,
                         onAuto = { settings.octaveAuto = it },
                         harmonic = settings.harmonicMoves,
-                        onHarmonic = { settings.harmonicMoves = it }
+                        onHarmonic = { settings.harmonicMoves = it },
+                        turns = settings.keyAtTurns,
+                        onTurns = { settings.keyAtTurns = it }
                     )
                     if (settings.scale != Scale.NONE) {
                         DiagramButtons(
@@ -3440,7 +3461,9 @@ private fun ScalePicker(
     harmonic: Boolean,
     onSelect: (Scale) -> Unit,
     onAuto: (Boolean) -> Unit,
-    onHarmonic: (Boolean) -> Unit
+    onHarmonic: (Boolean) -> Unit,
+    turns: Boolean,
+    onTurns: (Boolean) -> Unit
 ) {
     CycleChip(
         text = (if (selected == Scale.NONE) "♪" else "♪ " + stringResource(selected.nameRes)) + if (auto) " ↻" else "",
@@ -3456,6 +3479,7 @@ private fun ScalePicker(
         }
         MenuSwitch(stringResource(R.string.scale_auto), auto, Icons.Filled.Shuffle, onAuto)
         MenuSwitch(stringResource(R.string.harmonic_title), harmonic, Icons.Filled.MusicNote, onHarmonic)
+        MenuSwitch(stringResource(R.string.key_at_turns), turns, Icons.Filled.SwapVert, onTurns)
     }
 }
 
@@ -3467,7 +3491,9 @@ private fun StartNotePicker(
     harmonic: Boolean,
     onSelect: (Int) -> Unit,
     onAuto: (Boolean) -> Unit,
-    onHarmonic: (Boolean) -> Unit
+    onHarmonic: (Boolean) -> Unit,
+    turns: Boolean,
+    onTurns: (Boolean) -> Unit
 ) {
     val names = stringArrayResource(R.array.pitch_names)
     val count = PITCHES_HZ.size - 1 // C..B; the high C of the settings list is the octave chip's job
@@ -3484,6 +3510,7 @@ private fun StartNotePicker(
         }
         MenuSwitch(stringResource(R.string.note_auto), auto, Icons.Filled.Shuffle, onAuto)
         MenuSwitch(stringResource(R.string.harmonic_title), harmonic, Icons.Filled.MusicNote, onHarmonic)
+        MenuSwitch(stringResource(R.string.key_at_turns), turns, Icons.Filled.SwapVert, onTurns)
     }
 }
 
@@ -3502,7 +3529,9 @@ private fun OctaveStepper(
     auto: Boolean,
     onAuto: (Boolean) -> Unit,
     harmonic: Boolean,
-    onHarmonic: (Boolean) -> Unit
+    onHarmonic: (Boolean) -> Unit,
+    turns: Boolean,
+    onTurns: (Boolean) -> Unit
 ) {
     val label = stringResource(R.string.octave_title)
     val off = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
@@ -3544,6 +3573,7 @@ private fun OctaveStepper(
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuSwitch(stringResource(R.string.octave_auto), auto, Icons.Filled.Shuffle, onAuto)
             MenuSwitch(stringResource(R.string.harmonic_title), harmonic, Icons.Filled.MusicNote, onHarmonic)
+            MenuSwitch(stringResource(R.string.key_at_turns), turns, Icons.Filled.SwapVert, onTurns)
         }
     }
 }

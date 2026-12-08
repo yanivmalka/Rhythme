@@ -96,8 +96,13 @@ class MelodyWalker(private val rnd: Random = Random) {
     var current: LiveNote? = null
         private set
 
-    fun reset() {
-        walk = 0
+    /** Where the plain walk began in this key: 0 = the root going up, the top = coming down from it. */
+    private var startWalk = 0
+
+    /** Back to the start; [fromTop]: from the top of [scale] going down (a key that changed at the top). */
+    fun reset(fromTop: Boolean = false, scale: Scale? = null) {
+        walk = if (fromTop && scale != null && scale.semitones.size >= 2) scale.semitones.size - 1 else 0
+        startWalk = walk
         queue.clear()
         figure = emptyList()
         plainSince = 0
@@ -120,6 +125,28 @@ class MelodyWalker(private val rnd: Random = Random) {
         plainSince = 0
         lastPlain.clear()
     }
+
+    private fun Scale.half(): Int = (semitones.size - 1).coerceAtLeast(1)
+
+    /**
+     * Just at a turn of the walk (its top or bottom note has sounded, no figure under way), after at
+     * least [halves] ways up or down in this key. Null when the scale has no turns (one note).
+     */
+    fun atTurn(scale: Scale, halves: Int): Boolean? {
+        if (scale.semitones.size < 2) return null
+        val done = walk - startWalk
+        return queue.isEmpty() && done >= halves * scale.half() + 1 && (done - 1) % scale.half() == 0
+    }
+
+    /** Plain notes left to the next turn that may change the key (for "near the end"). */
+    fun stepsToTurn(scale: Scale, halves: Int): Int {
+        val target = halves * scale.half() + 1
+        val done = walk - startWalk
+        return if (done < target) target - done else Math.floorMod(1 - done, scale.half())
+    }
+
+    /** The note just sounded was the top of the scale (the walk turns down there). */
+    fun justAtTop(scale: Scale): Boolean = scale.semitones.size >= 2 && walk > 0 && scale.indexAt(walk - 1) == scale.semitones.size - 1
 
     /** Semitones of the [step]-th note of the plain walk, up the scale, back down and around. */
     private fun Scale.at(step: Int): Int = semitones[indexAt(step)]
