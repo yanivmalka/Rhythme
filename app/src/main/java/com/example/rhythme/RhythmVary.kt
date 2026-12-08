@@ -32,6 +32,12 @@ internal class RhythmVary(
     private val group = if (ts == TimeSignature.SIX_EIGHT) 1.5 else 1.0
     private val groups = (ts.barQuarters / group).toInt().coerceAtLeast(1)
     private var barInPhrase = 0
+    /** The player's own note (with its rest), in quarters: the changes stay close to it. */
+    private val home = baseCycle / quarterMs
+    /** After a start or a change by the player, the chosen rhythm is heard a while before it varies. */
+    private var warmup = 1
+    /** Only notes from half to twice the chosen one: what was chosen (and shown while dragging) stays what is heard. */
+    private fun near(q: Double) = q >= home * 0.5 - 1e-6 && q <= home * 2 + 1e-6
 
     /** The figures for one beat, by how busy the bar is (0 calm .. 2 busy), in quarters. */
     private fun figures(level: Int): List<List<Double>> = if (ts == TimeSignature.SIX_EIGHT) when (level) {
@@ -54,12 +60,27 @@ internal class RhythmVary(
 
     private fun playable(fig: List<Double>) = fig.all { it * quarterMs * sounding >= MIN_NOTE_MS || it * quarterMs >= MIN_NOTE_MS * 1.6 }
 
-    private fun pick(options: List<List<Double>>): List<Double>? = options.filter(::playable).randomOrNull(rnd)
+    private fun pick(options: List<List<Double>>): List<Double>? =
+        options.filter { playable(it) && it.all(::near) }.randomOrNull(rnd)
+
+    /** A beat of the chosen note itself (when no figure is close enough to it). */
+    private fun homeBeat(span: Double): List<Double> {
+        val n = Math.round(span / home).toInt()
+        return if (n >= 1 && kotlin.math.abs(n * home - span) < 1e-6) List(n) { home } else listOf(span)
+    }
+
+    /** A cadence over [span]: the chosen notes, then one long note (two to four of them) to rest on. */
+    private fun cadence(span: Double): List<Double> {
+        val long = listOf(4.0, 3.0, 2.0).map { it * home }.firstOrNull { l ->
+            l <= span + 1e-6 && homeBeat(span - l).let { r -> span - l < 1e-6 || r.size > 1 || kotlin.math.abs(r[0] - home) < 1e-6 }
+        } ?: return homeBeat(span)
+        return (if (span - long > 1e-6) homeBeat(span - long) else emptyList()) + long
+    }
 
     /** One bar of figures at [level]; a cadence bar ends on its longest note. */
     private fun bar(level: Int, cadence: Boolean): List<Double> {
         val out = ArrayList<Double>()
-        val motif = pick(figures(level)) ?: listOf(group)
+        val motif = pick(figures(level)) ?: homeBeat(group)
         var k = 0
         val lastBeats = if (cadence) (if (groups >= 4) 2 else 1) else 0
         while (k < groups - lastBeats) {
@@ -68,10 +89,10 @@ internal class RhythmVary(
                 two != null -> { out += two; k += 2 }
                 // Repetition: the beat answers with the bar's motif, now and then something else
                 rnd.nextFloat() < 0.6f -> { out += motif; k++ }
-                else -> { out += pick(figures(level)) ?: listOf(group); k++ }
+                else -> { out += pick(figures(level)) ?: homeBeat(group); k++ }
             }
         }
-        if (lastBeats > 0) out += lastBeats * group // the long note the phrase comes to rest on
+        if (lastBeats > 0) out += cadence(lastBeats * group) // the long note the phrase comes to rest on
         return out
     }
 
@@ -81,6 +102,9 @@ internal class RhythmVary(
      */
     fun nextBar(at: Double): List<GuideAnchor> {
         val n = barInPhrase
+        // A note longer than a beat: nothing to vary inside the beats, the chosen rhythm plays on
+        if (home > group + 1e-6) return listOf(GuideAnchor(at.toLong(), baseNoteMs, baseRestMs))
+        if (warmup > 0) { warmup--; return listOf(GuideAnchor(at.toLong(), baseNoteMs, baseRestMs)) }
         barInPhrase = (barInPhrase + 1) % 4
         if (n == 0) return listOf(GuideAnchor(at.toLong(), baseNoteMs, baseRestMs)) // home
         val level = when (n) {
