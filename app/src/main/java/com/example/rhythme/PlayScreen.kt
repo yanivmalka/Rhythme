@@ -172,6 +172,8 @@ internal fun withTap(f: () -> Unit): () -> Unit {
 
 /** Notes shorter than this don't fill the pad (too quick to follow): each one is a color change instead. */
 internal const val FAST_LIGHT_MS = 350L
+/** Held against the end of a slide's range, the "wall" knocks again only this often. */
+internal const val LIMIT_REPEAT_MS = 900L
 /** Imitate mode: a note + rest this short or shorter, and the ring turns once a bar instead of once a note. */
 internal const val DEMO_BAR_RING_MS = 700L
 /** No press for this long while the music plays: the player is only listening. */
@@ -1536,6 +1538,26 @@ fun RhythmPlayScreen(
         lastChangeTick[0] = t
         tapFeedback()
     }
+    // A slide that has reached the end of what can change (the slowest/fastest tempo, the
+    // shortest/longest note): a dull double knock, a double buzz and a red flash of the pad's ring,
+    // like hitting a wall. Once per arrival; held against the wall it knocks again only now and then.
+    val limitFlash = remember { Animatable(0f) }
+    val lastLimitAt = remember { longArrayOf(0L) }
+    fun limitHit() {
+        val t = SystemClock.uptimeMillis()
+        if (t - lastLimitAt[0] < LIMIT_REPEAT_MS) return
+        lastLimitAt[0] = t
+        if (settings.soundEnabled) audioManager.playChime(doubleArrayOf(130.81, 98.0), gapMs = 80, level = 0.3)
+        if (settings.vibrationEnabled) scope.launch {
+            hapticManager.vibrate(35, 255)
+            delay(90)
+            hapticManager.vibrate(35, 255)
+        }
+        scope.launch {
+            limitFlash.snapTo(1f)
+            limitFlash.animateTo(0f, animationSpec = tween(durationMillis = 500))
+        }
+    }
     CompositionLocalProvider(LocalTap provides tapFeedback) {
     Box(Modifier.fillMaxSize()) {
         // The layout follows the room it has: upright on a phone; on a short screen (split screen,
@@ -2006,9 +2028,9 @@ fun RhythmPlayScreen(
                                     val noteStepPx = 50.dp.toPx() // one note value per 50 dp
                                     // Next/previous note value that fits the bar (free play only; a lesson fixes the note)
                                     fun stepNote(dir: Int) {
-                                        if (lesson != null) return
+                                        if (lesson != null) { limitHit(); return } // a lesson fixes the note
                                         val options = NoteLength.entries.filter { settings.timeSignature.fits(it) }
-                                        val next = options.getOrNull(options.indexOf(freeNote) + dir) ?: return
+                                        val next = options.getOrNull(options.indexOf(freeNote) + dir) ?: run { limitHit(); return }
                                         freeNote = next
                                         lastResult = null
                                         history.clear()
@@ -2023,7 +2045,7 @@ fun RhythmPlayScreen(
                                             playBpm = next
                                             changeTick()
                                             adjustMoved()
-                                        }
+                                        } else limitHit() // already the slowest / fastest
                                     }
                                     // Near the pad's border it keeps jumping on its own (faster the longer it stays)
                                     val edgeRadius = 100.dp.toPx()
@@ -2188,6 +2210,13 @@ fun RhythmPlayScreen(
                             color = Ink.copy(alpha = 0.12f),
                             startAngle = 0f, sweepAngle = 360f, useCenter = false,
                             topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke)
+                        )
+                        // The end of the change was reached: the ring flashes red, a little thicker
+                        val wall = limitFlash.value
+                        if (wall > 0f) drawArc(
+                            color = OverRed.copy(alpha = 0.9f * wall),
+                            startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                            topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke * (1f + 0.6f * wall))
                         )
                         // The beat: the ring lights up for a moment where it is, without moving
                         // (beat 1 of the bar in gold); not while holding, when the fill speaks
@@ -2479,7 +2508,9 @@ fun RhythmPlayScreen(
                                                     if (maxOf(mx, my) > decidePx) axis = if (mx >= my) 1 else 2
                                                 }
                                                 if (axis == 1) {
-                                                    val v = (startBpm * startDx / dx.coerceAtLeast(1f)).roundToInt().coerceIn(Tempo.MIN, Tempo.MAX)
+                                                    val raw = (startBpm * startDx / dx.coerceAtLeast(1f)).roundToInt()
+                                                    if (raw < Tempo.MIN || raw > Tempo.MAX) limitHit()
+                                                    val v = raw.coerceIn(Tempo.MIN, Tempo.MAX)
                                                     if (v != playBpm) {
                                                         pendingBpm = v
                                                         playBpm = v
@@ -2497,7 +2528,7 @@ fun RhythmPlayScreen(
                                                             freeNote = it
                                                             changeTick()
                                                             adjustMoved()
-                                                        }
+                                                        } ?: limitHit()
                                                     }
                                                 }
                                             }
