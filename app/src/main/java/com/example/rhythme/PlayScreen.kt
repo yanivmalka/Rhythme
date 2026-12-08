@@ -2419,7 +2419,8 @@ fun RhythmPlayScreen(
                         // ...and between notes, the same ring shows the next press coming: it closes in
                         // over the rest and lights up green when it is time to press
                         val g = if (isPlaying && !isHolding && !adjusting) guideAt(t) else null
-                        if (g != null && t >= g.at) {
+                        // With no rest (legato) there is nothing to wait for: no press ring at all
+                        if (g != null && t >= g.at && g.restMs > 0) {
                             val pos = (t - g.at) % g.cycleMs
                             val tol = maxOf(80L, g.noteMs / 5)
                             // Due: the note that started just now (still in time), else the next one
