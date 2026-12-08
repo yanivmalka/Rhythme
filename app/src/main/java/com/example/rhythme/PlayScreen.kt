@@ -96,6 +96,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -671,7 +672,8 @@ fun RhythmPlayScreen(
      * scrolling until the wave already drawn on it has left the screen, then it rests too.
      */
     fun stopPlaying() {
-        if (BackgroundPlayback.active) BackgroundPlayback.stop(context)
+        // Paused from the notification: the notification stays, with "play on"
+        if (BackgroundPlayback.active && !BackgroundPlayback.paused) BackgroundPlayback.stop(context)
         if (!isPlaying) return
         isPlaying = false
         restStartedAt = 0L
@@ -701,7 +703,13 @@ fun RhythmPlayScreen(
     }
     DisposableEffect(Unit) {
         BackgroundPlayback.stopper = { stopPlaying() }
-        onDispose { BackgroundPlayback.stopper = null }
+        BackgroundPlayback.pauser = { stopPlaying() }
+        BackgroundPlayback.resumer = { if (!isPlaying) startPlaying() }
+        onDispose {
+            BackgroundPlayback.stopper = null
+            BackgroundPlayback.pauser = null
+            BackgroundPlayback.resumer = null
+        }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -999,6 +1007,15 @@ fun RhythmPlayScreen(
         endAdjust()
     }
     LaunchedEffect(settings.instrument) { audioManager.instrument = settings.instrument }
+    // What the notification shows while playing in the background: the scale and its root, the
+    // rhythm, and the note sounding now (read by the service at each redraw)
+    val npScale = if (settings.scale == Scale.NONE) "" else
+        noteNameFrom(pitchIndex, 0) + settings.octaveNumber + " " + stringResource(settings.scale.nameRes)
+    val npNote = stringResource(targetNote.nameRes)
+    val npCurrent = liveNote?.semi?.let { noteNameFrom(pitchIndex, it) }
+    SideEffect {
+        BackgroundPlayback.now = NowPlaying(playBpm, timeSignature.label, npNote, npScale, npCurrent, demoMode)
+    }
     // An aid that no longer fades comes back in full
     Aid.entries.forEach { a ->
         val fades = a in settings.fadingAids
