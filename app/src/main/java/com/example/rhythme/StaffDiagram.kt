@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
 import com.example.rhythme.ui.theme.Gold
 import com.example.rhythme.ui.theme.Hit
 import com.example.rhythme.ui.theme.Ink
@@ -46,10 +47,14 @@ internal fun StaffDiagram(
     modifier: Modifier = Modifier,
     octaveShift: Int = 0,
     figure: List<Int> = emptyList(),
+    /** The sounding note's length: it is written with its value (stem, flags, dot), and a change of rhythm is colored. */
+    rhythm: NoteRhythm? = null,
     onNoteTap: ((Int) -> Unit)? = null,
     onNoteLongPress: ((Int) -> Unit)? = null
 ) {
     val measurer = rememberTextMeasurer()
+    val fasterTag = stringResource(R.string.staff_faster)
+    val slowerTag = stringResource(R.string.staff_slower)
     val gold = Gold
     val hit = Hit
     val ink = Ink
@@ -96,7 +101,23 @@ internal fun StaffDiagram(
                     val sharp = measurer.measure("♯", TextStyle(color = ink, fontSize = (gap * 1.5f / density).sp, fontWeight = FontWeight.Bold))
                     drawText(sharp, topLeft = Offset(cx - r * 1.4f - sharp.size.width, cy - sharp.size.height / 2f))
                 }
-                drawStaffNote(Offset(cx, cy), r, isRoot, isCurrent, gold, hit, inFigure = Math.floorMod(semi, 12) in inFigure)
+                val value = if (isCurrent) rhythm?.let { noteValueOf(it.quarters) } else null
+                // A change of rhythm: the sounding note in the graph's colors (warm faster, cool slower)
+                val tint = when (rhythm?.change ?: 0) { 1 -> FasterWave; -1 -> SlowerWave; else -> gold }
+                drawStaffNote(Offset(cx, cy), r, isRoot, isCurrent, if (isCurrent) tint else gold, hit,
+                    inFigure = Math.floorMod(semi, 12) in inFigure, hollow = value?.hollow == true)
+                if (value != null) {
+                    val stemUp = st < bottomLine + 4 // below the middle line: the stem goes up
+                    drawNoteValue(Offset(cx, cy), r, half, value, stemUp, tint)
+                    if (rhythm != null && rhythm.change != 0) {
+                        val tag = measurer.measure(
+                            (if (rhythm.change > 0) "▲ " else "▼ ") + (if (rhythm.change > 0) fasterTag else slowerTag),
+                            TextStyle(color = tint, fontSize = (gap * 0.9f / density).coerceIn(8f, 13f).sp, fontWeight = FontWeight.Bold)
+                        )
+                        val tx = (cx - tag.size.width / 2f).coerceIn(0f, size.width - tag.size.width)
+                        drawText(tag, topLeft = Offset(tx, 0f))
+                    }
+                }
                 if (showNames) {
                     val name = LETTER_NAMES[LETTER[Math.floorMod(midi, 12)]] + (if (SHARP[Math.floorMod(midi, 12)]) "#" else "") + (Math.floorDiv(midi, 12) - 1)
                     val t = measurer.measure(name, TextStyle(color = ink.copy(alpha = 0.75f), fontSize = (namesH * 0.55f / density).coerceIn(8f, 14f).sp))
@@ -173,14 +194,53 @@ private fun staffGestures(onTap: ((Int) -> Unit)?, onLongPress: ((Int) -> Unit)?
     }
 }
 
+/** A note value as written: [quarters] of a quarter note, open head or not, flags, a dot. */
+internal class NoteValue(val quarters: Float, val hollow: Boolean, val stem: Boolean, val flags: Int, val dotted: Boolean)
+
+private val NOTE_VALUES = listOf(
+    NoteValue(4f, hollow = true, stem = false, flags = 0, dotted = false),
+    NoteValue(3f, hollow = true, stem = true, flags = 0, dotted = true),
+    NoteValue(2f, hollow = true, stem = true, flags = 0, dotted = false),
+    NoteValue(1.5f, hollow = false, stem = true, flags = 0, dotted = true),
+    NoteValue(1f, hollow = false, stem = true, flags = 0, dotted = false),
+    NoteValue(0.75f, hollow = false, stem = true, flags = 1, dotted = true),
+    NoteValue(0.5f, hollow = false, stem = true, flags = 1, dotted = false),
+    NoteValue(0.25f, hollow = false, stem = true, flags = 2, dotted = false)
+)
+
+/** The written value nearest a length of [quarters]. */
+internal fun noteValueOf(quarters: Float): NoteValue =
+    NOTE_VALUES.minByOrNull { abs(kotlin.math.ln(it.quarters / quarters.coerceAtLeast(0.05f))) }!!
+
+/** Stem, flags and dot of a note at [c] ([r]: head radius, [half]: a letter step). */
+private fun DrawScope.drawNoteValue(c: Offset, r: Float, half: Float, v: NoteValue, up: Boolean, color: Color) {
+    val w = (r * 0.22f).coerceAtLeast(1.6f)
+    if (v.stem) {
+        val sx = if (up) c.x + r * 1.15f else c.x - r * 1.15f
+        val len = half * 6f
+        val tipY = if (up) c.y - len else c.y + len
+        drawLine(color, Offset(sx, c.y), Offset(sx, tipY), w)
+        for (k in 0 until v.flags) {
+            val fy = tipY + (if (up) 1f else -1f) * k * half * 1.6f
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(sx, fy)
+                quadraticTo(sx + r * 1.6f, fy + (if (up) 1f else -1f) * half * 1.2f, sx + r * 1.1f, fy + (if (up) 1f else -1f) * half * 3f)
+            }
+            drawPath(path, color, style = Stroke(width = w * 1.3f))
+        }
+    }
+    if (v.dotted) drawCircle(color, radius = r * 0.32f, center = Offset(c.x + r * 2.1f, c.y - r * 0.3f))
+}
+
 /** A note head, in the diagrams' colors: violet start note, gold sounding note (with a glow), teal others. */
-private fun DrawScope.drawStaffNote(c: Offset, r: Float, isRoot: Boolean, isCurrent: Boolean, gold: Color, hit: Color, inFigure: Boolean) {
+private fun DrawScope.drawStaffNote(c: Offset, r: Float, isRoot: Boolean, isCurrent: Boolean, gold: Color, hit: Color, inFigure: Boolean, hollow: Boolean = false) {
     if (isCurrent) drawCircle(gold.copy(alpha = 0.35f), radius = r * 1.9f, center = c)
     if (inFigure && !isCurrent) drawCircle(gold, radius = r * 1.35f, center = c, style = Stroke(width = (r * 0.22f).coerceAtLeast(2f)))
     drawOval(
         if (isCurrent) gold else if (isRoot) RootViolet else hit,
         topLeft = Offset(c.x - r * 1.25f, c.y - r),
-        size = androidx.compose.ui.geometry.Size(r * 2.5f, r * 2f)
+        size = androidx.compose.ui.geometry.Size(r * 2.5f, r * 2f),
+        style = if (hollow) Stroke(width = (r * 0.4f).coerceAtLeast(2f)) else androidx.compose.ui.graphics.drawscope.Fill
     )
     if (isRoot) drawCircle(RootViolet, radius = r * 1.55f, center = c, style = Stroke(width = (r * 0.2f).coerceAtLeast(1.8f)))
 }

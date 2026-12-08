@@ -29,7 +29,17 @@ enum class Technique(@StringRes val nameRes: Int) {
  * The note playing now, for the scale diagram: [semi] semitones from the starting note (may be
  * below it or past the octave), the [technique] it belongs to and the notes of that figure.
  */
-data class LiveNote(val semi: Int, val technique: Technique?, val figure: List<Int>)
+/**
+ * The note sounding now. [rhythm]: how long it lasts in the music being played, for the staff to
+ * write it with its value (null: unknown, e.g. a preview).
+ */
+data class LiveNote(val semi: Int, val technique: Technique?, val figure: List<Int>, val rhythm: NoteRhythm? = null)
+
+/**
+ * A note's length in quarters (note + its rest), and whether the rhythm just changed with it:
+ * +1 faster (shorter than the note before / the chosen note), -1 slower, 0 the same.
+ */
+data class NoteRhythm(val quarters: Float, val change: Int)
 
 const val MUSIC_LEVELS = 3
 

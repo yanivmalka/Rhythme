@@ -798,6 +798,7 @@ fun RhythmPlayScreen(
         audioManager.frequency = settings.baseHz
     }
     fun onlyListening(): Boolean = isPlaying && !isHolding && SystemClock.uptimeMillis() - lastPressAt[0] >= LISTEN_ONLY_AFTER_MS
+    val lastNoteCycle = remember { longArrayOf(0L) }
     fun nextNoteHz(): Double {
         if (changeDue()) {
             val fromTop = settings.keyAtTurns && anyAuto() && melody.justAtTop(settings.scale)
@@ -823,7 +824,20 @@ fun RhythmPlayScreen(
             canDown = settings.octaveShift > OCTAVE_RANGE.first,
             nearEnd = nearChange()
         )
-        liveNote = melody.current
+        // With its length in the music now, so the staff can write it and show a change of rhythm
+        liveNote = melody.current?.let { n ->
+            val g = noteNear(SystemClock.uptimeMillis())
+            if (g == null) n else {
+                val change = when {
+                    g.mark != 0 -> g.mark
+                    lastNoteCycle[0] > 0 && g.cycleMs < lastNoteCycle[0] * 0.9 -> 1
+                    lastNoteCycle[0] > 0 && g.cycleMs > lastNoteCycle[0] * 1.1 -> -1
+                    else -> 0
+                }
+                lastNoteCycle[0] = g.cycleMs
+                n.copy(rhythm = NoteRhythm(g.cycleMs * playBpm / 60000f, change))
+            }
+        }
         val hz = settings.baseHz * Math.pow(2.0, semi / 12.0)
         // The next note starts a new key: plan it now, so its leading tone can sound in this note's rest
         if (anyAuto() && changeDue() && pendingKey[0] == null) {

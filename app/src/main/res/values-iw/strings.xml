@@ -403,4 +403,6 @@
     <string name="bg_demo_suffix"> · חיקוי</string>
     <string name="bg_resume">המשך</string>
     <string name="bg_pause">השהה</string>
+    <string name="staff_faster">מהיר יותר</string>
+    <string name="staff_slower">איטי יותר</string>
 </resources>
