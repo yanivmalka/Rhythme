@@ -110,6 +110,9 @@ private fun noteName(semitone: Int) = NOTE_NAMES[((semitone % 12) + 12) % 12]
 
 private fun rootOf(pitchIndex: Int) = PITCH_SEMITONES[pitchIndex.coerceIn(PITCH_SEMITONES.indices)]
 
+/** Name of the note [semi] semitones above the starting note [pitchIndex] (for the notification). */
+internal fun noteNameFrom(pitchIndex: Int, semi: Int): String = noteName(rootOf(pitchIndex) + semi)
+
 /** A note above or below the octave shown, moved into it (the octave's top note stays 12). */
 internal fun foldIntoOctave(semi: Int): Int = if (semi in 0..12) semi else Math.floorMod(semi, 12)
 

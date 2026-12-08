@@ -397,4 +397,14 @@
     <string name="rhythm_vary">Change the rhythm by itself (imitate)</string>
     <string name="key_at_turns">Change also at the top of the scale, not only at the bottom</string>
     <string name="sd_steps_legend">W = whole step · H = half step</string>
+    <string name="bg_bpm">%1$d BPM</string>
+    <string name="bg_scale_line">Scale: %1$s</string>
+    <string name="bg_rhythm_line">Rhythm: %1$s</string>
+    <string name="bg_now_line">Playing now: %1$s</string>
+    <string name="bg_paused_hint">Paused · tap to return</string>
+    <string name="bg_tap_hint">Tap to return</string>
+    <string name="bg_paused">Rhythme paused</string>
+    <string name="bg_demo_suffix"> · imitate</string>
+    <string name="bg_resume">Play on</string>
+    <string name="bg_pause">Pause</string>
 </resources>

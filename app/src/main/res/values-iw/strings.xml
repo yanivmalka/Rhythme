@@ -393,4 +393,14 @@
     <string name="rhythm_vary">החלפת קצבים אוטומטית (בחיקוי)</string>
     <string name="key_at_turns">להחליף גם בסוף העלייה, לא רק בסוף הירידה</string>
     <string name="sd_steps_legend">W = טון שלם (whole step) · H = חצי טון (half step)</string>
+    <string name="bg_bpm">%1$d BPM</string>
+    <string name="bg_scale_line">סולם: %1$s</string>
+    <string name="bg_rhythm_line">קצב: %1$s</string>
+    <string name="bg_now_line">מתנגן עכשיו: %1$s</string>
+    <string name="bg_paused_hint">מושהה · הקש כדי לחזור</string>
+    <string name="bg_tap_hint">הקש כדי לחזור</string>
+    <string name="bg_paused">Rhythme בהשהיה</string>
+    <string name="bg_demo_suffix"> · חיקוי</string>
+    <string name="bg_resume">המשך</string>
+    <string name="bg_pause">השהה</string>
 </resources>
