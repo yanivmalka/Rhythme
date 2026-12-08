@@ -1196,8 +1196,15 @@ fun RhythmPlayScreen(
     // tempo or meter restarts the beat, so the guide restarts with it; a new note, rest or mode
     // starts on the next beat. The wave ahead on the graph is redrawn with the new values.
     val beatSetup = remember { arrayOf<Any>(playBpm to timeSignature) }
+    // A tempo dragged while playing is retimed on the spot (retimeLive): this effect leaves it be
+    val retimedRhythm = remember { arrayOf<Any?>(null) }
     LaunchedEffect(demoMode, targetMs, restMs, timeSignature) {
         val setup = playBpm to timeSignature
+        if (retimedRhythm[0] == listOf(playBpm.toLong(), targetMs, restMs, timeSignature)) {
+            retimedRhythm[0] = null
+            beatSetup[0] = setup
+            return@LaunchedEffect
+        }
         val beatRestarted = beatSetup[0] != setup
         beatSetup[0] = setup
         // A new tempo, note, rest or meter (by a button or a chip): the score starts over and, while
@@ -1220,6 +1227,29 @@ fun RhythmPlayScreen(
         val nextBeat = (lastBeatAt + timeSignature.pulseMs(playBpm)).toLong()
         val onBeat = !beatRestarted && lastBeatAt > 0 && nextBeat >= t && nextBeat - t < 2000
         setAnchor(GuideAnchor(if (onBeat) nextBeat else t, targetMs, restMs))
+    }
+    /**
+     * A new tempo while playing, from a drag on the pad: the number of waves on the graph stays the
+     * same (its width is counted in beats), so nothing stops and no new wave starts after the "now"
+     * line. The cycle under way plays out, and the next one comes at the new tempo; the score and
+     * the presses stay.
+     */
+    fun retimeLive() {
+        val t = SystemClock.uptimeMillis()
+        val g = guideAt(t) ?: return
+        val start = if (t < g.at) g.at else g.at + ((t - g.at) / g.cycleMs + 1) * g.cycleMs
+        while (anchors.isNotEmpty() && anchors.last().at > t) anchors.removeAt(anchors.lastIndex)
+        val noteMs = liveNoteMs()
+        val rMs = liveRestMs()
+        val rhythm = listOf(playBpm.toLong(), noteMs, rMs, settings.timeSignature)
+        rhythmSetup[0] = rhythm
+        retimedRhythm[0] = rhythm
+        setAnchor(GuideAnchor(start, noteMs, rMs))
+        lastActivityAt = t
+        beatInBar = -1
+        lastBeatAt = 0L
+        beatStartAt = start
+        beatRestart++
     }
     // Imitate mode: the rhythm changes by itself, in phrases (RhythmVary.kt). Bars are planned far
     // enough ahead that each change comes in from the graph's right edge, in its own color.
@@ -1618,11 +1648,30 @@ fun RhythmPlayScreen(
     // A tempo or note value changed by a slide (pad joystick, tempo slider, graph): the same tap
     // as the buttons, one per step (not faster than a tap can be told apart)
     val lastChangeTick = remember { longArrayOf(0L) }
+    val stepFlash = remember { Animatable(0f) }
     fun changeTick() {
         val t = SystemClock.uptimeMillis()
         if (t - lastChangeTick[0] < CHANGE_TICK_GAP_MS) return
         lastChangeTick[0] = t
         tapFeedback()
+    }
+    /**
+     * One step of tempo on a drag: heard (a short note, higher the faster the new tempo), felt (a
+     * crisp buzz) and seen (the pad's ring flashes gold), so every change registers without looking.
+     */
+    fun tempoStepTick(bpm: Int) {
+        val t = SystemClock.uptimeMillis()
+        if (t - lastChangeTick[0] < CHANGE_TICK_GAP_MS) return
+        lastChangeTick[0] = t
+        if (settings.soundEnabled) {
+            val hz = 440.0 * Math.pow(2.0, ((bpm - Tempo.MIN).toDouble() / (Tempo.MAX - Tempo.MIN)) * 2.0) // A4..A6 over the tempo range
+            audioManager.playChime(doubleArrayOf(hz), gapMs = 0, level = 0.12)
+        }
+        if (settings.vibrationEnabled) hapticManager.vibrate(18, 200)
+        scope.launch {
+            stepFlash.snapTo(1f)
+            stepFlash.animateTo(0f, animationSpec = tween(durationMillis = 250))
+        }
     }
     // A slide that has reached the end of what can change (the slowest/fastest tempo, the
     // shortest/longest note): a dull double knock, a double buzz and a red flash of the pad's ring,
@@ -2115,6 +2164,8 @@ fun RhythmPlayScreen(
                                     var moved = 0f
                                     var sliding = false
                                     var vertical = true // axis of this slide, fixed once it starts
+                                    var liveTempo = false // a tempo drag while playing: the music goes on (retimeLive)
+                                    var noteChanged = false // a sideways drag stops the music only once the note really changes
                                     var stepAcc = 0f
                                     var nudge = 0f // travel since the last "it moved" (a trembling finger doesn't count)
                                     val nudgePx = 6.dp.toPx()
@@ -2126,6 +2177,7 @@ fun RhythmPlayScreen(
                                         if (lesson != null) { limitHit(); return } // a lesson fixes the note
                                         val options = NoteLength.entries.filter { settings.timeSignature.fits(it) }
                                         val next = options.getOrNull(options.indexOf(freeNote) + dir) ?: run { limitHit(); return }
+                                        if (!noteChanged) { noteChanged = true; beginAdjust() } // more or fewer waves: now it stops
                                         freeNote = next
                                         lastResult = null
                                         history.clear()
@@ -2138,8 +2190,8 @@ fun RhythmPlayScreen(
                                         if (next != pendingBpm) {
                                             pendingBpm = next
                                             playBpm = next
-                                            changeTick()
-                                            adjustMoved()
+                                            tempoStepTick(next)
+                                            if (liveTempo) retimeLive() else adjustMoved()
                                         } else limitHit() // already the slowest / fastest
                                     }
                                     // Near the pad's border it keeps jumping on its own (faster the longer it stays)
@@ -2173,11 +2225,22 @@ fun RhythmPlayScreen(
                                             if (!sliding && maxOf(ax, ay) > slideStartPx && maxOf(ax, ay) > 1.6f * minOf(ax, ay)) {
                                                 sliding = true
                                                 vertical = ay >= ax
-                                                // Now a joystick, not a note: everything stops, the wave and the
-                                                // score are cleared, and the graph shows the new rhythm until the finger lifts
-                                                beginAdjust()
+                                                // Now a joystick, not a note. Up/down while playing: the tempo changes
+                                                // on the go (the graph keeps as many waves), only the press is let go.
+                                                // Otherwise everything stops, the wave and the score are cleared, and the
+                                                // graph shows the new rhythm until the finger lifts (sideways: once the
+                                                // note really changes).
+                                                if (vertical && !isPlaying) beginAdjust()
+                                                else { // the press is let go (never counted), the music plays on for now
+                                                    liveTempo = vertical
+                                                    isHolding = false
+                                                    if (presses.isNotEmpty() && presses.last().to == null) presses.removeAt(presses.lastIndex)
+                                                    audioManager.stopTone2()
+                                                    if (!demoMode) audioManager.stopTone()
+                                                    hapticManager.stop()
+                                                }
                                             }
-                                            if (sliding) {
+                                            if (sliding && !liveTempo) {
                                                 nudge += d.getDistance()
                                                 if (nudge >= nudgePx) { nudge = 0f; adjustMoved() }
                                             }
@@ -2225,8 +2288,8 @@ fun RhythmPlayScreen(
                                         lastActivityAt = lastInteractionAt
                                         // The joystick is let go: a change sound, then the new tempo or note
                                         // from beat 1 (or it goes on, if it already plays from a rest). A slide
-                                        // is never counted as a hold.
-                                        adjustDone()
+                                        // is never counted as a hold. A tempo drag while playing already plays on.
+                                        if (!liveTempo) adjustDone()
                                         return@awaitEachGesture
                                     }
                                     holdFinish(releaseTime, pressStartedGuide, pitchCents = null)
@@ -2312,6 +2375,13 @@ fun RhythmPlayScreen(
                             color = OverRed.copy(alpha = 0.9f * wall),
                             startAngle = 0f, sweepAngle = 360f, useCenter = false,
                             topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke * (1f + 0.6f * wall))
+                        )
+                        // A tempo step on a drag: the ring flashes gold
+                        val stepped = stepFlash.value
+                        if (stepped > 0f) drawArc(
+                            color = StarGold.copy(alpha = 0.85f * stepped),
+                            startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                            topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke * (1f + 0.4f * stepped))
                         )
                         // The beat: the ring lights up for a moment where it is, without moving
                         // (beat 1 of the bar in gold); not while holding, when the fill speaks
