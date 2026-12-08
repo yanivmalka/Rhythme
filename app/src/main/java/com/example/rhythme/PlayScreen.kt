@@ -29,6 +29,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -306,6 +307,7 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private val touchPitchState = mutableIntStateOf(prefs.getInt("touch_pitch", DEFAULT_PITCH).coerceIn(AUTO_PITCH, PITCHES_HZ.lastIndex))
     private val scaleAutoState = mutableStateOf(prefs.getBoolean("scale_auto", false))
     private val keyAtTurnsState = mutableStateOf(prefs.getBoolean("key_at_turns", true))
+    private val freeMelodyState = mutableStateOf(prefs.getBoolean("free_melody", true))
     private val lightLevelState = mutableIntStateOf(prefs.getInt("light_level", 100).coerceIn(10, 100))
     private val freeStarsState = mutableIntStateOf(prefs.getInt("free_stars", 0))
     private val vibStrength = mutableIntStateOf(prefs.getInt("vibration_strength", 100).coerceIn(10, 100))
@@ -376,6 +378,8 @@ class PlaySettings(private val prefs: SharedPreferences) {
     var scaleAuto: Boolean get() = scaleAutoState.value; set(v) { scaleAutoState.value = v; prefs.edit().putBoolean("scale_auto", v).apply() }
     /** The automatic changes (scale, note, octave) may come at the end of a way up as well as of a way down. */
     var keyAtTurns: Boolean get() = keyAtTurnsState.value; set(v) { keyAtTurnsState.value = v; prefs.edit().putBoolean("key_at_turns", v).apply() }
+    /** A free walk in the scale, up and back a little in phrases like a tune (FreeMelody.kt); the keys change where a phrase rests. */
+    var freeMelody: Boolean get() = freeMelodyState.value; set(v) { freeMelodyState.value = v; prefs.edit().putBoolean("free_melody", v).apply() }
     /** How bright the pad's light gets, 10..100 percent. */
     var lightLevel: Int get() = lightLevelState.intValue; set(v) { lightLevelState.intValue = v; prefs.edit().putInt("light_level", v).apply() }
     private val themeModeState = mutableStateOf(ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme_mode", null) } ?: ThemeMode.SYSTEM)
@@ -779,10 +783,12 @@ fun RhythmPlayScreen(
     // down from its own top), not only back at the bottom. Counted in ways up or down (1 to 3).
     val turnHalves = remember { intArrayOf(kotlin.random.Random.nextInt(1, 4)) }
     /** The key changes now (before the next note): the walk has come far enough. */
+    val freePhrases = remember { intArrayOf(kotlin.random.Random.nextInt(2, 5)) }
+    fun freeOn() = settings.freeMelody && settings.scale.semitones.size >= 2
     fun changeDue(): Boolean =
-        (if (settings.keyAtTurns && anyAuto()) melody.atTurn(settings.scale, turnHalves[0]) else null) ?: (scaleStep[0] >= passEnd())
+        if (freeOn()) anyAuto() && melody.freePhraseDone(freePhrases[0]) else (if (settings.keyAtTurns && anyAuto()) melody.atTurn(settings.scale, turnHalves[0]) else null) ?: (scaleStep[0] >= passEnd())
     fun nearChange(): Boolean =
-        (if (settings.keyAtTurns && anyAuto() && settings.scale.semitones.size >= 2) melody.stepsToTurn(settings.scale, turnHalves[0]) <= 4 else null)
+        if (freeOn()) false else (if (settings.keyAtTurns && anyAuto() && settings.scale.semitones.size >= 2) melody.stepsToTurn(settings.scale, turnHalves[0]) <= 4 else null)
             ?: (scaleStep[0] >= passEnd() - 4)
     /** Back to the first note of the scale; nothing planned. */
     fun resetWalk() {
@@ -801,7 +807,7 @@ fun RhythmPlayScreen(
     val lastNoteCycle = remember { longArrayOf(0L) }
     fun nextNoteHz(): Double {
         if (changeDue()) {
-            val fromTop = settings.keyAtTurns && anyAuto() && melody.justAtTop(settings.scale)
+            val fromTop = if (freeOn()) melody.freeAtTop(settings.scale) else settings.keyAtTurns && anyAuto() && melody.justAtTop(settings.scale)
             val k = pendingKey[0]
             if (k != null && anyAuto() && k != currentKey()) {
                 autoKey[0] = k
@@ -814,10 +820,11 @@ fun RhythmPlayScreen(
             scaleStep[0] = 0
             scalePasses[0] = kotlin.random.Random.nextInt(2, 5)
             turnHalves[0] = kotlin.random.Random.nextInt(1, 4)
+            freePhrases[0] = kotlin.random.Random.nextInt(2, 5)
             melody.reset(fromTop, settings.scale) // the new key starts from its first note, or from its top after a way up
         }
         scaleStep[0]++
-        val semi = melody.next(
+        val semi = if (freeOn()) melody.nextFree(settings.scale) else melody.next(
             settings.scale,
             if (settings.listenRichMusic && onlyListening()) MUSIC_LEVELS else musicLevel.level,
             canUp = settings.octaveShift < OCTAVE_RANGE.last,
@@ -1905,6 +1912,8 @@ fun RhythmPlayScreen(
                     if (rtl) lockButton()
                     ScalePicker(
                         settings.scale, settings.scaleAuto, settings.harmonicMoves,
+                        free = settings.freeMelody,
+                        onFree = { settings.freeMelody = it },
                         onSelect = { settings.scale = it; restartFromTop() },
                         onAuto = { settings.scaleAuto = it },
                         onHarmonic = { settings.harmonicMoves = it },
@@ -3508,6 +3517,8 @@ private fun ScalePicker(
     selected: Scale,
     auto: Boolean,
     harmonic: Boolean,
+    free: Boolean,
+    onFree: (Boolean) -> Unit,
     onSelect: (Scale) -> Unit,
     onAuto: (Boolean) -> Unit,
     onHarmonic: (Boolean) -> Unit,
@@ -3526,6 +3537,7 @@ private fun ScalePicker(
                 onClick = withTap { close(); onSelect(sc) }
             )
         }
+        MenuSwitch(stringResource(R.string.free_melody), free, Icons.Filled.Gesture, onFree)
         MenuSwitch(stringResource(R.string.scale_auto), auto, Icons.Filled.Shuffle, onAuto)
         MenuSwitch(stringResource(R.string.harmonic_title), harmonic, Icons.Filled.MusicNote, onHarmonic)
         MenuSwitch(stringResource(R.string.key_at_turns), turns, Icons.Filled.SwapVert, onTurns)
