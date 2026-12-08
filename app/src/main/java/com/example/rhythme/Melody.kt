@@ -150,7 +150,7 @@ class MelodyWalker(private val rnd: Random = Random) {
         }
         queue.clear()
         figure = emptyList()
-        val semi = scale.semitones[free.next(scale)]
+        val semi = scale.semitones[free.next(scale).coerceIn(scale.semitones.indices)]
         current = LiveNote(semi, null, emptyList())
         return semi
     }
