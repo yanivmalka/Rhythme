@@ -722,7 +722,10 @@ fun RhythmPlayScreen(
                 // with a notification to stop it (started now, while the app may still start it)
                 Lifecycle.Event.ON_PAUSE -> {
                     screenOn = false // the microphone is let go while away
-                    if (isPlaying && settings.backgroundPlay) BackgroundPlayback.start(context, playBpm)
+                    // Not when the screen only turns (the app is rebuilt and comes right back): a
+                    // background start then would be stopped before it began, and Android kills the app
+                    val turning = (context as? android.app.Activity)?.isChangingConfigurations == true
+                    if (isPlaying && settings.backgroundPlay && !turning) BackgroundPlayback.start(context, playBpm)
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     screenOn = true
