@@ -394,4 +394,6 @@
     <string name="mic_heard_no">Not recognized ✗ (%1$d%% alike)</string>
     <string name="listen_rich">Complex music while only listening</string>
     <string name="listen_rich_hint">With no press for a few seconds the melody plays at its richest: arpeggios, inversions, octave moves. A press brings back your own level.</string>
+    <string name="rhythm_vary">Change the rhythm by itself (imitate)</string>
+    <string name="key_at_turns">Change also at the top of the scale, not only at the bottom</string>
 </resources>

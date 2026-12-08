@@ -18,6 +18,10 @@ import kotlin.math.floor
 import kotlin.math.roundToLong
 
 /** Where "now" sits across the graph: the past before it, the upcoming guide after it. */
+/** Notes of a change of rhythm (imitate mode): faster than the player's own note, and slower. */
+val FasterWave = Color(0xFFFF9F43)
+val SlowerWave = Color(0xFF6FA8FF)
+
 const val GRAPH_NOW_AT = 0.6f // where the two-player screen has it: what is coming flows in from the right
 
 /** In the fog, the wave that has passed "now" stays, faint: enough to see what went wrong. */
@@ -28,7 +32,11 @@ private const val PAST_IN_FOG = 0.4f
  * [restMs]. It lasts until the next anchor, or until [until] when the guide was told to stop.
  * Times are SystemClock.uptimeMillis().
  */
-data class GuideAnchor(val at: Long, val noteMs: Long, val restMs: Long, val until: Long = Long.MAX_VALUE) {
+/**
+ * [mark]: a change of rhythm made by the app (imitate mode, RhythmVary.kt): +1 faster than the
+ * player's own note, -1 slower, 0 none. The graph paints such notes in their own color as they come.
+ */
+data class GuideAnchor(val at: Long, val noteMs: Long, val restMs: Long, val until: Long = Long.MAX_VALUE, val mark: Int = 0) {
     val cycleMs: Long get() = noteMs + restMs
     val active: Boolean get() = noteMs > 0
 
@@ -143,10 +151,16 @@ fun LiveGraph(
         val guideStroke = 1.5.dp.toPx()
         fun drawGuidePart(outline: Boolean, lo: Double, hi: Double, alpha: Float) {
             if (alpha <= 0f || hi <= lo) return
-            val guideFill = Ink.copy(alpha = 0.10f * alpha)
-            val guideColor = Ink.copy(alpha = 0.55f * alpha)
             anchors.forEachIndexed { i, a ->
                 if (!a.active) return@forEachIndexed
+                // A change of rhythm has its own color, warm = faster, cool = slower
+                val tint = when {
+                    a.mark > 0 -> FasterWave
+                    a.mark < 0 -> SlowerWave
+                    else -> Ink
+                }
+                val guideFill = tint.copy(alpha = (if (a.mark != 0) 0.22f else 0.10f) * alpha)
+                val guideColor = tint.copy(alpha = (if (a.mark != 0) 0.85f else 0.55f) * alpha)
                 val segStart = maxOf(a.at.toDouble(), lo)
                 val segEnd = minOf(anchors.getOrNull(i + 1)?.at?.toDouble() ?: hi, a.until.toDouble(), hi)
                 if (segEnd <= segStart) return@forEachIndexed

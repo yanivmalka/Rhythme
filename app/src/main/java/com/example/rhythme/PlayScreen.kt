@@ -28,6 +28,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -78,6 +79,8 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VolumeMute
 import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
@@ -108,6 +111,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -166,6 +173,10 @@ internal fun withTap(f: () -> Unit): () -> Unit {
 
 /** Notes shorter than this don't fill the pad (too quick to follow): each one is a color change instead. */
 internal const val FAST_LIGHT_MS = 350L
+/** Held against the end of a slide's range, the "wall" knocks again only this often. */
+internal const val LIMIT_REPEAT_MS = 900L
+/** Imitate mode: a note + rest this short or shorter, and the ring turns once a bar instead of once a note. */
+internal const val DEMO_BAR_RING_MS = 700L
 /** No press for this long while the music plays: the player is only listening. */
 internal const val LISTEN_ONLY_AFTER_MS = 4000L
 /** A sung note this close to the right one (cents, any octave) is on it: forgiving, for beginners. */
@@ -288,10 +299,12 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private val meter = mutableStateOf(enumOr(prefs.getString("time_signature", null), TimeSignature.FOUR_FOUR))
     private val click = mutableStateOf(prefs.getBoolean("beat_sound", true))
     private val demo = mutableStateOf(prefs.getBoolean("demo_mode", false))
+    private val varyState = mutableStateOf(prefs.getBoolean("rhythm_vary", true))
     private val restCue = mutableStateOf(prefs.getBoolean("rest_sound", true))
     private val restPitchState = mutableIntStateOf(prefs.getInt("rest_pitch", DEFAULT_PITCH).coerceIn(AUTO_PITCH, PITCHES_HZ.lastIndex))
     private val touchPitchState = mutableIntStateOf(prefs.getInt("touch_pitch", DEFAULT_PITCH).coerceIn(AUTO_PITCH, PITCHES_HZ.lastIndex))
     private val scaleAutoState = mutableStateOf(prefs.getBoolean("scale_auto", false))
+    private val keyAtTurnsState = mutableStateOf(prefs.getBoolean("key_at_turns", true))
     private val lightLevelState = mutableIntStateOf(prefs.getInt("light_level", 100).coerceIn(10, 100))
     private val freeStarsState = mutableIntStateOf(prefs.getInt("free_stars", 0))
     private val vibStrength = mutableIntStateOf(prefs.getInt("vibration_strength", 100).coerceIn(10, 100))
@@ -336,6 +349,8 @@ class PlaySettings(private val prefs: SharedPreferences) {
     var beatSound: Boolean get() = click.value; set(v) { click.value = v; prefs.edit().putBoolean("beat_sound", v).apply() }
     /** Demo mode: the app plays the rhythm (one cue where each note starts) and the player imitates it. */
     var demoMode: Boolean get() = demo.value; set(v) { demo.value = v; prefs.edit().putBoolean("demo_mode", v).apply() }
+    /** Demo mode: the rhythm changes by itself, bar by bar, in musical phrases (RhythmVary.kt). */
+    var rhythmVary: Boolean get() = varyState.value; set(v) { varyState.value = v; prefs.edit().putBoolean("rhythm_vary", v).apply() }
     /** A sound where the note ends and the rest begins. */
     var restSound: Boolean get() = restCue.value; set(v) { restCue.value = v; prefs.edit().putBoolean("rest_sound", v).apply() }
     /** The note of the rest sound and of the press sound (indices into [PITCHES_HZ]). */
@@ -358,6 +373,8 @@ class PlaySettings(private val prefs: SharedPreferences) {
     /** The octave number shown to the player (C4 = middle C). */
     val octaveNumber: Int get() = 4 + octaveShift + if (pitchIndex == PITCHES_HZ.lastIndex) 1 else 0
     var scaleAuto: Boolean get() = scaleAutoState.value; set(v) { scaleAutoState.value = v; prefs.edit().putBoolean("scale_auto", v).apply() }
+    /** The automatic changes (scale, note, octave) may come at the end of a way up as well as of a way down. */
+    var keyAtTurns: Boolean get() = keyAtTurnsState.value; set(v) { keyAtTurnsState.value = v; prefs.edit().putBoolean("key_at_turns", v).apply() }
     /** How bright the pad's light gets, 10..100 percent. */
     var lightLevel: Int get() = lightLevelState.intValue; set(v) { lightLevelState.intValue = v; prefs.edit().putInt("light_level", v).apply() }
     private val themeModeState = mutableStateOf(ThemeMode.entries.firstOrNull { it.name == prefs.getString("theme_mode", null) } ?: ThemeMode.SYSTEM)
@@ -597,6 +614,10 @@ fun RhythmPlayScreen(
     val targetMs = targetNote.durationMs(playBpm)
     val sliderSign by rememberUpdatedState(if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f)
     val currentTargetMs by rememberUpdatedState(targetMs)
+    // The note the hold being made is aiming at: the chosen note, or (imitate mode with the rhythm
+    // changing by itself) the guide's note that the press met. 0 = the chosen note.
+    var holdTargetMs by remember { mutableLongStateOf(0L) }
+    fun holdTarget(): Long = if (holdTargetMs > 0L) holdTargetMs else currentTargetMs
     val restMs = if (noRest) 0L else restNote.durationMs(playBpm)
     val currentRestMs by rememberUpdatedState(restMs)
 
@@ -604,7 +625,7 @@ fun RhythmPlayScreen(
     fun setAnchor(a: GuideAnchor) {
         while (anchors.isNotEmpty() && anchors.last().at >= a.at) anchors.removeAt(anchors.lastIndex)
         anchors.add(a)
-        while (anchors.size > 24) anchors.removeAt(0)
+        while (anchors.size > 96) anchors.removeAt(0) // a changing rhythm has a stretch per note
     }
 
     // The graph shows 8 beats (at least two note + rest cycles): a faster tempo zooms in, so the
@@ -615,6 +636,17 @@ fun RhythmPlayScreen(
 
     /** The stretch of the guide in force at [t] (a change may already be queued after it). */
     fun guideAt(t: Long): GuideAnchor? = anchors.lastOrNull { it.at <= t }?.takeIf { it.active && t < it.until }
+
+    /** The guide's note whose start is nearest to [t] (the one a press at [t] means), or null. */
+    fun noteNear(t: Long): GuideAnchor? {
+        val g = guideAt(t) ?: return anchors.firstOrNull { it.at > t && it.active }
+        val cur = g.at + ((t - g.at) / g.cycleMs) * g.cycleMs
+        val queued = anchors.firstOrNull { it.at > t && it.active }
+        var next = g.nextNoteStart(t + 1)
+        var nextG = g
+        if (queued != null && queued.at <= next) { next = queued.at; nextG = queued }
+        return if (t - cur <= next - t) g else nextG
+    }
 
     /** Play: the beat, the guide and the graph start together at [t], on beat 1. */
     fun startPlaying(t: Long = SystemClock.uptimeMillis()) {
@@ -643,8 +675,10 @@ fun RhythmPlayScreen(
         if (!isPlaying) return
         isPlaying = false
         restStartedAt = 0L
-        val a = anchors.lastOrNull()?.takeIf { it.active && it.until == Long.MAX_VALUE } ?: return
         val t = SystemClock.uptimeMillis()
+        // A rhythm planned ahead by itself (imitate mode) is dropped: the stretch playing now ends it
+        while (anchors.size > 1 && anchors.last().at > t) anchors.removeAt(anchors.lastIndex)
+        val a = anchors.lastOrNull()?.takeIf { it.active && it.until == Long.MAX_VALUE } ?: return
         val drawnUntil = t + ((1f - GRAPH_NOW_AT) * currentWindowMs).toLong()
         var end = a.at + ((drawnUntil - a.at) / a.cycleMs) * a.cycleMs // last whole cycle on screen
         if (end <= t) end = drawnUntil
@@ -704,6 +738,7 @@ fun RhythmPlayScreen(
     var showScaleDialog by remember { mutableStateOf(false) }
     var restOpen by remember { mutableStateOf(false) } // the row of rests under the note row
     var graphMenu by remember { mutableStateOf(false) }
+    var graphBig by remember { mutableStateOf(false) } // a tap on the graph: the same graph, enlarged
     var tempoOpen by remember { mutableStateOf(false) } // the vertical tempo slider
     // Showing the piano or the guitar also plays that instrument; picking one of them as the
     // sound shows it on the diagram
@@ -732,6 +767,15 @@ fun RhythmPlayScreen(
         val period = if (sc.semitones.size < 2) 8 else 2 * (sc.semitones.size - 1) // one note only: rounds of 8
         return period * scalePasses[0]
     }
+    // "At the turns": the change may also come at the top, after a way up (the new key then comes
+    // down from its own top), not only back at the bottom. Counted in ways up or down (1 to 3).
+    val turnHalves = remember { intArrayOf(kotlin.random.Random.nextInt(1, 4)) }
+    /** The key changes now (before the next note): the walk has come far enough. */
+    fun changeDue(): Boolean =
+        (if (settings.keyAtTurns && anyAuto()) melody.atTurn(settings.scale, turnHalves[0]) else null) ?: (scaleStep[0] >= passEnd())
+    fun nearChange(): Boolean =
+        (if (settings.keyAtTurns && anyAuto() && settings.scale.semitones.size >= 2) melody.stepsToTurn(settings.scale, turnHalves[0]) <= 4 else null)
+            ?: (scaleStep[0] >= passEnd() - 4)
     /** Back to the first note of the scale; nothing planned. */
     fun resetWalk() {
         scaleStep[0] = 0
@@ -747,7 +791,8 @@ fun RhythmPlayScreen(
     }
     fun onlyListening(): Boolean = isPlaying && !isHolding && SystemClock.uptimeMillis() - lastPressAt[0] >= LISTEN_ONLY_AFTER_MS
     fun nextNoteHz(): Double {
-        if (scaleStep[0] >= passEnd()) {
+        if (changeDue()) {
+            val fromTop = settings.keyAtTurns && anyAuto() && melody.justAtTop(settings.scale)
             val k = pendingKey[0]
             if (k != null && anyAuto() && k != currentKey()) {
                 autoKey[0] = k
@@ -759,7 +804,8 @@ fun RhythmPlayScreen(
             pendingLeadHz = null
             scaleStep[0] = 0
             scalePasses[0] = kotlin.random.Random.nextInt(2, 5)
-            melody.reset() // the new key starts from its first note
+            turnHalves[0] = kotlin.random.Random.nextInt(1, 4)
+            melody.reset(fromTop, settings.scale) // the new key starts from its first note, or from its top after a way up
         }
         scaleStep[0]++
         val semi = melody.next(
@@ -767,12 +813,12 @@ fun RhythmPlayScreen(
             if (settings.listenRichMusic && onlyListening()) MUSIC_LEVELS else musicLevel.level,
             canUp = settings.octaveShift < OCTAVE_RANGE.last,
             canDown = settings.octaveShift > OCTAVE_RANGE.first,
-            nearEnd = scaleStep[0] >= passEnd() - 4
+            nearEnd = nearChange()
         )
         liveNote = melody.current
         val hz = settings.baseHz * Math.pow(2.0, semi / 12.0)
         // The next note starts a new key: plan it now, so its leading tone can sound in this note's rest
-        if (anyAuto() && scaleStep[0] >= passEnd() && pendingKey[0] == null) {
+        if (anyAuto() && changeDue() && pendingKey[0] == null) {
             val k = nextKey(currentKey(), settings.scaleAuto, settings.noteAuto, settings.octaveAuto, settings.harmonicMoves, octaveDir)
             pendingKey[0] = k
             pendingLeadHz = if (settings.harmonicMoves) k.leadingToneHz else null
@@ -1020,7 +1066,7 @@ fun RhythmPlayScreen(
     // In demo mode the motor is left to the guide's cue.
     fun startHoldHaptics(from: Long) {
         if (!vibOn() || demoMode || fader.stage(Aid.VIBRATION) >= 2) return // stage 2 on: only the taps
-        hapticManager.startHold(startTime, currentTargetMs, playFrom = from)
+        hapticManager.startHold(startTime, holdTarget(), playFrom = from)
     }
 
     // Tempo or note changed during a hold (e.g. by sliding on the pad): the vibration follows
@@ -1066,7 +1112,7 @@ fun RhythmPlayScreen(
         var lap = 0
         while (isHolding) {
             withFrameMillis { }
-            val p = (SystemClock.uptimeMillis() - startTime).toFloat() / currentTargetMs
+            val p = (SystemClock.uptimeMillis() - startTime).toFloat() / holdTarget()
             if (p.toInt() != lap) { // a new cycle: the note sounds again
                 lap = p.toInt()
                 if (!demoMode) audioManager.strike() else audioManager.strike2()
@@ -1110,6 +1156,39 @@ fun RhythmPlayScreen(
         val nextBeat = (lastBeatAt + timeSignature.pulseMs(playBpm)).toLong()
         val onBeat = !beatRestarted && lastBeatAt > 0 && nextBeat >= t && nextBeat - t < 2000
         setAnchor(GuideAnchor(if (onBeat) nextBeat else t, targetMs, restMs))
+    }
+    // Imitate mode: the rhythm changes by itself, in phrases (RhythmVary.kt). Bars are planned far
+    // enough ahead that each change comes in from the graph's right edge, in its own color.
+    val varyOn = isPlaying && demoMode && settings.rhythmVary && !adjusting
+    val varied = remember { booleanArrayOf(false) }
+    LaunchedEffect(varyOn, playBpm, timeSignature, targetMs, restMs) {
+        if (!varyOn) {
+            // Turned off while playing: from the next beat on, the chosen note again
+            if (varied[0] && isPlaying && !adjusting && lastBeatAt > 0) {
+                val t = SystemClock.uptimeMillis()
+                var next = lastBeatAt + timeSignature.pulseMs(playBpm)
+                while (next < t) next += timeSignature.pulseMs(playBpm)
+                setAnchor(GuideAnchor(next.toLong(), targetMs, restMs))
+            }
+            varied[0] = false
+            return@LaunchedEffect
+        }
+        val vary = RhythmVary(timeSignature, playBpm, targetMs, restMs)
+        val pulse = timeSignature.pulseMs(playBpm)
+        val barMs = pulse * timeSignature.pulsesPerBar
+        while (lastBeatAt <= 0L || beatInBar < 0) delay(20) // the beat sets the bars
+        // The next bar's beat 1 that is still to come
+        var next = lastBeatAt + (timeSignature.pulsesPerBar - beatInBar) * pulse
+        while (next < SystemClock.uptimeMillis()) next += barMs
+        while (true) {
+            val ahead = (1f - GRAPH_NOW_AT) * currentWindowMs + barMs
+            while (next < SystemClock.uptimeMillis() + ahead) {
+                vary.nextBar(next).forEach { setAnchor(it) }
+                varied[0] = true
+                next += barMs
+            }
+            delay(pulse.toLong().coerceAtLeast(50L))
+        }
     }
     LaunchedEffect(demoMode) { // each mode starts with a clean slate
         lastResult = null
@@ -1219,11 +1298,11 @@ fun RhythmPlayScreen(
             when {
                 isHolding -> {
                     val held = (t - startTime).coerceAtLeast(0)
-                    val p = held.toFloat() / currentTargetMs
+                    val p = held.toFloat() / holdTarget()
                     when {
-                        p > 1f + GOOD_WINDOW -> PanelReadout(held / 100, currentTargetMs, R.string.too_long, OverRed)
-                        p >= 1f - GOOD_WINDOW -> PanelReadout(held / 100, currentTargetMs, R.string.release_now, ReleaseGreen)
-                        else -> PanelReadout(held / 100, currentTargetMs, R.string.holding, RingBlue)
+                        p > 1f + GOOD_WINDOW -> PanelReadout(held / 100, holdTarget(), R.string.too_long, OverRed)
+                        p >= 1f - GOOD_WINDOW -> PanelReadout(held / 100, holdTarget(), R.string.release_now, ReleaseGreen)
+                        else -> PanelReadout(held / 100, holdTarget(), R.string.holding, RingBlue)
                     }
                 }
                 g != null && t >= g.at -> { // demo: where the guide is in its cycle
@@ -1244,6 +1323,7 @@ fun RhythmPlayScreen(
      */
     fun holdBegin(pressedAt: Long, fromMic: Boolean): Boolean {
         lastPressAt[0] = pressedAt
+        holdTargetMs = if (isPlaying && demoMode && settings.rhythmVary) noteNear(pressedAt)?.noteMs ?: 0L else 0L
         val micPress = fromMic
         isHolding = true
         startTime = pressedAt
@@ -1327,13 +1407,13 @@ fun RhythmPlayScreen(
         holdsSinceHint++
         if (holdsSinceHint >= HOLDS_TO_HIDE_HINT) hintVisible = false
 
-        val accuracy = progressManager.calculateAccuracy(currentTargetMs, heldMs)
+        val accuracy = progressManager.calculateAccuracy(holdTarget(), heldMs)
         // Also how far the press was from where the guide's note started
         // (nothing to compare with when this press itself started the guide)
         val onsetMs = if (pressStartedGuide) null else {
             guideAt(startTime)?.let { startTime - it.nearestNoteStart(startTime) }
         }
-        val result = HoldResult(heldMs, currentTargetMs, accuracy, onsetMs)
+        val result = HoldResult(heldMs, holdTarget(), accuracy, onsetMs)
         if (presses.isNotEmpty()) {
             presses[presses.lastIndex] = PressMark(startTime, releaseTime, result.ratio)
         }
@@ -1472,6 +1552,26 @@ fun RhythmPlayScreen(
         if (t - lastChangeTick[0] < CHANGE_TICK_GAP_MS) return
         lastChangeTick[0] = t
         tapFeedback()
+    }
+    // A slide that has reached the end of what can change (the slowest/fastest tempo, the
+    // shortest/longest note): a dull double knock, a double buzz and a red flash of the pad's ring,
+    // like hitting a wall. Once per arrival; held against the wall it knocks again only now and then.
+    val limitFlash = remember { Animatable(0f) }
+    val lastLimitAt = remember { longArrayOf(0L) }
+    fun limitHit() {
+        val t = SystemClock.uptimeMillis()
+        if (t - lastLimitAt[0] < LIMIT_REPEAT_MS) return
+        lastLimitAt[0] = t
+        if (settings.soundEnabled) audioManager.playChime(doubleArrayOf(130.81, 98.0), gapMs = 80, level = 0.3)
+        if (settings.vibrationEnabled) scope.launch {
+            hapticManager.vibrate(35, 255)
+            delay(90)
+            hapticManager.vibrate(35, 255)
+        }
+        scope.launch {
+            limitFlash.snapTo(1f)
+            limitFlash.animateTo(0f, animationSpec = tween(durationMillis = 500))
+        }
     }
     CompositionLocalProvider(LocalTap provides tapFeedback) {
     Box(Modifier.fillMaxSize()) {
@@ -1632,7 +1732,7 @@ fun RhythmPlayScreen(
                         )
                     }
 
-                    ModeButton(demoMode = demoMode, onSelect = { demoMode = it })
+                    ModeButton(demoMode = demoMode, onSelect = { demoMode = it }, vary = settings.rhythmVary, onVary = { settings.rhythmVary = it })
 
                     IconButton(onClick = withTap(onOpenLessons), modifier = Modifier.size(40.dp)) {
                         Icon(
@@ -1758,14 +1858,18 @@ fun RhythmPlayScreen(
                         settings.scale, settings.scaleAuto, settings.harmonicMoves,
                         onSelect = { settings.scale = it; restartFromTop() },
                         onAuto = { settings.scaleAuto = it },
-                        onHarmonic = { settings.harmonicMoves = it }
+                        onHarmonic = { settings.harmonicMoves = it },
+                        turns = settings.keyAtTurns,
+                        onTurns = { settings.keyAtTurns = it }
                     )
                     if (!rtl) lockButton()
                     StartNotePicker(
                         pitchIndex, settings.noteAuto, settings.harmonicMoves,
                         onSelect = { pitchIndex = it; restartFromTop() },
                         onAuto = { settings.noteAuto = it },
-                        onHarmonic = { settings.harmonicMoves = it }
+                        onHarmonic = { settings.harmonicMoves = it },
+                        turns = settings.keyAtTurns,
+                        onTurns = { settings.keyAtTurns = it }
                     )
                     OctaveStepper(
                         octave = settings.octaveNumber,
@@ -1776,7 +1880,9 @@ fun RhythmPlayScreen(
                         auto = settings.octaveAuto,
                         onAuto = { settings.octaveAuto = it },
                         harmonic = settings.harmonicMoves,
-                        onHarmonic = { settings.harmonicMoves = it }
+                        onHarmonic = { settings.harmonicMoves = it },
+                        turns = settings.keyAtTurns,
+                        onTurns = { settings.keyAtTurns = it }
                     )
                     if (settings.scale != Scale.NONE) {
                         DiagramButtons(
@@ -1943,9 +2049,9 @@ fun RhythmPlayScreen(
                                     val noteStepPx = 50.dp.toPx() // one note value per 50 dp
                                     // Next/previous note value that fits the bar (free play only; a lesson fixes the note)
                                     fun stepNote(dir: Int) {
-                                        if (lesson != null) return
+                                        if (lesson != null) { limitHit(); return } // a lesson fixes the note
                                         val options = NoteLength.entries.filter { settings.timeSignature.fits(it) }
-                                        val next = options.getOrNull(options.indexOf(freeNote) + dir) ?: return
+                                        val next = options.getOrNull(options.indexOf(freeNote) + dir) ?: run { limitHit(); return }
                                         freeNote = next
                                         lastResult = null
                                         history.clear()
@@ -1960,7 +2066,7 @@ fun RhythmPlayScreen(
                                             playBpm = next
                                             changeTick()
                                             adjustMoved()
-                                        }
+                                        } else limitHit() // already the slowest / fastest
                                     }
                                     // Near the pad's border it keeps jumping on its own (faster the longer it stays)
                                     val edgeRadius = 100.dp.toPx()
@@ -2087,7 +2193,7 @@ fun RhythmPlayScreen(
                                 }
                             }
                             isHolding -> {
-                                val look = lapLook((t - startTime).toFloat() / targetMs, RingBlue, releaseCoach.window)
+                                val look = lapLook((t - startTime).toFloat() / holdTarget(), RingBlue, releaseCoach.window)
                                 under = look.under
                                 color = look.fill
                                 sweep = look.fraction
@@ -2102,7 +2208,18 @@ fun RhythmPlayScreen(
                         // Too fast for the eye to follow a lap per note: the ring turns with the
                         // metronome instead, one whole circle per click (holding, it keeps the hold's color)
                         val pulseNow = timeSignature.pulseMs(playBpm).toLong()
-                        if (isPlaying && lastBeatAt > 0 && targetMs < FAST_LIGHT_MS && pulseNow > targetMs && t >= lastBeatAt) {
+                        // Imitate mode, a fast rhythm (or one that changes by itself): one circle is a
+                        // whole bar of the metronome, its beats marked on the ring and lit as it passes
+                        val barRing = isPlaying && demoMode && lastBeatAt > 0 && beatInBar >= 0 && t >= lastBeatAt &&
+                            (settings.rhythmVary || (g != null && g.cycleMs < DEMO_BAR_RING_MS))
+                        if (barRing) {
+                            val inBar = (beatInBar + ((t - lastBeatAt).toFloat() / pulseNow).coerceAtMost(1f)) / timeSignature.pulsesPerBar
+                            sweep = inBar
+                            under = null
+                            cap = StrokeCap.Round
+                            if (!isHolding) color = RingBlue
+                            noteFraction = 0f
+                        } else if (isPlaying && lastBeatAt > 0 && targetMs < FAST_LIGHT_MS && pulseNow > targetMs && t >= lastBeatAt) {
                             sweep = ((t - lastBeatAt) % pulseNow).toFloat() / pulseNow
                             under = null
                             cap = StrokeCap.Round
@@ -2114,6 +2231,13 @@ fun RhythmPlayScreen(
                             color = Ink.copy(alpha = 0.12f),
                             startAngle = 0f, sweepAngle = 360f, useCenter = false,
                             topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke)
+                        )
+                        // The end of the change was reached: the ring flashes red, a little thicker
+                        val wall = limitFlash.value
+                        if (wall > 0f) drawArc(
+                            color = OverRed.copy(alpha = 0.9f * wall),
+                            startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                            topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke * (1f + 0.6f * wall))
                         )
                         // The beat: the ring lights up for a moment where it is, without moving
                         // (beat 1 of the bar in gold); not while holding, when the fill speaks
@@ -2141,11 +2265,12 @@ fun RhythmPlayScreen(
                         // Pulse marks: one per click of the time signature (eighths in 6/8), so the fill moves
                         // with the beat; where a new bar starts, the mark is bigger and gold
                         val radius = (size.width - stroke) / 2
+                        val marks: Float = if (barRing) timeSignature.pulsesPerBar.toFloat() else pulses
                         var k = 1
-                        while (k < pulses) {
-                            val angle = Math.toRadians((-90.0 + 360.0 * k / pulses))
-                            val barStart = (pressBarPulse + k) % timeSignature.pulsesPerBar == 0
-                            val lit = noteFraction * pulses >= k // lit as the fill passes (each lap)
+                        while (k < marks) {
+                            val angle = Math.toRadians((-90.0 + 360.0 * k / marks))
+                            val barStart = !barRing && (pressBarPulse + k) % timeSignature.pulsesPerBar == 0
+                            val lit = if (barRing) sweep * marks >= k else noteFraction * pulses >= k // lit as the fill passes (each lap)
                             drawCircle(
                                 color = if (barStart) StarGold.copy(alpha = if (lit) 1f else 0.55f)
                                     else Ink.copy(alpha = if (lit) 0.9f else 0.3f),
@@ -2171,13 +2296,13 @@ fun RhythmPlayScreen(
                                 } else if (lightOn() && isHolding && lightStage < 2 && targetMs < FAST_LIGHT_MS) {
                                     // A quick note: no fill to follow, the whole pad changes color at each
                                     // note (two shades in turn) and glows brightest right at its start
-                                    val p = (now() - startTime).toFloat() / targetMs
+                                    val p = (now() - startTime).toFloat() / holdTarget()
                                     val lap = p.toInt()
                                     val pop = (1f - (p - lap) * 3f).coerceAtLeast(0f)
                                     val shade = if (lap % 2 == 0) FillBlue else lapShade(FillBlue)
                                     drawRect(lerp(PadBlue, shade, (0.55f + 0.45f * pop) * lightLevel))
                                 } else if (lightOn() && isHolding && lightStage < 2) {
-                                    val look = lapLook((now() - startTime).toFloat() / targetMs, FillBlue, releaseCoach.window)
+                                    val look = lapLook((now() - startTime).toFloat() / holdTarget(), FillBlue, releaseCoach.window)
                                     val below = look.under ?: PadBlue
                                     if (look.under != null) drawRect(below)
                                     // Fills like a clock's hand from the centre, clockwise from 12: a quarter,
@@ -2212,7 +2337,7 @@ fun RhythmPlayScreen(
                         PadLabel(
                             holdPhase = {
                                 if (!isHolding) 0 else {
-                                    val p = (clock.longValue - startTime).toFloat() / currentTargetMs
+                                    val p = (clock.longValue - startTime).toFloat() / holdTarget()
                                     if (p > 1f + GOOD_WINDOW) 3 else if (p >= 1f - GOOD_WINDOW) 2 else 1
                                 }
                             },
@@ -2229,9 +2354,9 @@ fun RhythmPlayScreen(
                         drawReleaseRing(
                             targetRadius = 131.dp.toPx(),
                             maxGap = 38.dp.toPx(),
-                            progress = if (isHolding) (t - startTime).toFloat() / targetMs else null,
+                            progress = if (isHolding) (t - startTime).toFloat() / holdTarget() else null,
                             window = releaseCoach.window,
-                            noteMs = targetMs,
+                            noteMs = holdTarget(),
                             flash = releaseFlash.value,
                             flashHit = releaseHit,
                             alpha = PULSE_ALPHA[fader.stage(Aid.PULSE)]
@@ -2298,13 +2423,14 @@ fun RhythmPlayScreen(
                     }
                     // A long press on the graph: the running man, and whether the pulse fades. The man
                     // also has his own small button at the graph's right end.
-                    Box {
+                    // The graph itself: here (small) and, after a tap, again in an enlarged window
+                    val liveGraph: @Composable (Modifier, Boolean) -> Unit = { graphModifier, big ->
                         LiveGraph(
                             now = now,
                             anchors = anchors,
                             presses = presses,
                             // The press being held turns green in the release band and red once past it
-                            holdTargetMs = targetMs,
+                            holdTargetMs = holdTarget(),
                             holdWindow = releaseCoach.window,
                             beats = if (adjusting) BeatTicks(0.0, pulseMs, timeSignature.pulsesPerBar) else beatTicks,
                             // Changing: the width stays as it was when the drag began, so the new rhythm
@@ -2320,15 +2446,47 @@ fun RhythmPlayScreen(
                             overlay = if (!settings.practiceRunner) null else { x, high, low ->
                                 val t = now()
                                 runnerClock.longValue // redrawn by his own clock too
-                                runner.stage(SystemClock.uptimeMillis(), t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, isPlaying, guideAt(t))
-                                // Only listening: after a few seconds he plays by himself (and his mate joins, if on)
-                                runner.duo = settings.runnerPair
-                                runner.beat = beatTicks // the stage show keeps the metronome's time
-                                runner.autoTick(t, guideAt(t), enabled = isPlaying && !isHolding && !adjusting)
-                                runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))
+                                if (!big) { // the enlarged graph only draws him: the small one moves him on
+                                    runner.stage(SystemClock.uptimeMillis(), t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, isPlaying, guideAt(t))
+                                    // Only listening: after a few seconds he plays by himself (and his mate joins, if on)
+                                    runner.duo = settings.runnerPair
+                                    runner.beat = beatTicks // the stage show keeps the metronome's time
+                                    runner.autoTick(t, guideAt(t), enabled = isPlaying && !isHolding && !adjusting)
+                                    runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))
+                                }
                                 with(runner) { draw(t, x, high, low) }
                             },
-                            modifier = Modifier
+                            modifier = graphModifier
+                        )
+                    }
+                    if (graphBig) Dialog(
+                        onDismissRequest = { graphBig = false },
+                        properties = DialogProperties(usePlatformDefaultWidth = false)
+                    ) {
+                        // No dimming: the small graph at the bottom stays in sight. The enlarged one
+                        // sits at the top, a little see-through; a tap anywhere (or Back) closes it
+                        (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .clickable(interactionSource = null, indication = null) { graphBig = false },
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 56.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
+                                    .padding(vertical = 16.dp)
+                            ) {
+                                liveGraph(Modifier.fillMaxWidth().height(260.dp).padding(horizontal = 12.dp), true)
+                            }
+                        }
+                    }
+                    Box {
+                        liveGraph(
+                            Modifier
                                 .fillMaxWidth()
                                 .height(64.dp)
                                 .padding(horizontal = 16.dp)
@@ -2371,7 +2529,9 @@ fun RhythmPlayScreen(
                                                     if (maxOf(mx, my) > decidePx) axis = if (mx >= my) 1 else 2
                                                 }
                                                 if (axis == 1) {
-                                                    val v = (startBpm * startDx / dx.coerceAtLeast(1f)).roundToInt().coerceIn(Tempo.MIN, Tempo.MAX)
+                                                    val raw = (startBpm * startDx / dx.coerceAtLeast(1f)).roundToInt()
+                                                    if (raw < Tempo.MIN || raw > Tempo.MAX) limitHit()
+                                                    val v = raw.coerceIn(Tempo.MIN, Tempo.MAX)
                                                     if (v != playBpm) {
                                                         pendingBpm = v
                                                         playBpm = v
@@ -2389,7 +2549,7 @@ fun RhythmPlayScreen(
                                                             freeNote = it
                                                             changeTick()
                                                             adjustMoved()
-                                                        }
+                                                        } ?: limitHit()
                                                     }
                                                 }
                                             }
@@ -2403,8 +2563,9 @@ fun RhythmPlayScreen(
                                     indication = null,
                                     onLongClickLabel = stringResource(R.string.cd_cue_levels),
                                     onLongClick = { graphMenu = true },
-                                    onClick = {}
-                                )
+                                    onClick = { graphBig = true }
+                                ),
+                            false
                         )
                         DropdownMenu(expanded = graphMenu, onDismissRequest = { graphMenu = false }) {
                             Column(
@@ -2846,7 +3007,7 @@ private fun lapShade(c: Color): Color =
  * icon shows that it opens a choice; the menu names both options.
  */
 @Composable
-private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit) {
+private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit, vary: Boolean, onVary: (Boolean) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val label = stringResource(R.string.cd_mode_toggle)
     Box {
@@ -2889,6 +3050,13 @@ private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit) {
                     onClick = withTap { open = false; onSelect(demo) }
                 )
             }
+            // Imitate mode only: the app changes the rhythm by itself as it plays
+            HorizontalDivider()
+            DropdownMenuItem(
+                leadingIcon = { Checkbox(checked = vary, onCheckedChange = null) },
+                text = { Text(stringResource(R.string.rhythm_vary)) },
+                onClick = withTap { onVary(!vary) }
+            )
         }
     }
 }
@@ -3293,7 +3461,9 @@ private fun ScalePicker(
     harmonic: Boolean,
     onSelect: (Scale) -> Unit,
     onAuto: (Boolean) -> Unit,
-    onHarmonic: (Boolean) -> Unit
+    onHarmonic: (Boolean) -> Unit,
+    turns: Boolean,
+    onTurns: (Boolean) -> Unit
 ) {
     CycleChip(
         text = (if (selected == Scale.NONE) "♪" else "♪ " + stringResource(selected.nameRes)) + if (auto) " ↻" else "",
@@ -3309,6 +3479,7 @@ private fun ScalePicker(
         }
         MenuSwitch(stringResource(R.string.scale_auto), auto, Icons.Filled.Shuffle, onAuto)
         MenuSwitch(stringResource(R.string.harmonic_title), harmonic, Icons.Filled.MusicNote, onHarmonic)
+        MenuSwitch(stringResource(R.string.key_at_turns), turns, Icons.Filled.SwapVert, onTurns)
     }
 }
 
@@ -3320,7 +3491,9 @@ private fun StartNotePicker(
     harmonic: Boolean,
     onSelect: (Int) -> Unit,
     onAuto: (Boolean) -> Unit,
-    onHarmonic: (Boolean) -> Unit
+    onHarmonic: (Boolean) -> Unit,
+    turns: Boolean,
+    onTurns: (Boolean) -> Unit
 ) {
     val names = stringArrayResource(R.array.pitch_names)
     val count = PITCHES_HZ.size - 1 // C..B; the high C of the settings list is the octave chip's job
@@ -3337,6 +3510,7 @@ private fun StartNotePicker(
         }
         MenuSwitch(stringResource(R.string.note_auto), auto, Icons.Filled.Shuffle, onAuto)
         MenuSwitch(stringResource(R.string.harmonic_title), harmonic, Icons.Filled.MusicNote, onHarmonic)
+        MenuSwitch(stringResource(R.string.key_at_turns), turns, Icons.Filled.SwapVert, onTurns)
     }
 }
 
@@ -3355,7 +3529,9 @@ private fun OctaveStepper(
     auto: Boolean,
     onAuto: (Boolean) -> Unit,
     harmonic: Boolean,
-    onHarmonic: (Boolean) -> Unit
+    onHarmonic: (Boolean) -> Unit,
+    turns: Boolean,
+    onTurns: (Boolean) -> Unit
 ) {
     val label = stringResource(R.string.octave_title)
     val off = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
@@ -3397,6 +3573,7 @@ private fun OctaveStepper(
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             MenuSwitch(stringResource(R.string.octave_auto), auto, Icons.Filled.Shuffle, onAuto)
             MenuSwitch(stringResource(R.string.harmonic_title), harmonic, Icons.Filled.MusicNote, onHarmonic)
+            MenuSwitch(stringResource(R.string.key_at_turns), turns, Icons.Filled.SwapVert, onTurns)
         }
     }
 }
