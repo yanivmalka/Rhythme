@@ -190,7 +190,7 @@ internal const val LIGHT_BLUR_MS = 150L
 private const val GOOD_WINDOW = 0.13f      // +/-13% of target = the 80% accuracy bar in ProgressManager
 private const val ONSET_TOLERANCE = 0.2f   // press within 20% of a beat counts as "on the beat"
 private const val TEMPO_SETTLE_MS = 500L   // tempo controls apply once they rest this long
-private const val CHANGE_LEAD_MS = 450L    // after a change of tempo or note: the change sound, then beat 1
+private const val CHANGE_MIN_LEAD_MS = 60L  // a change of rhythm starts no sooner than this (no pause beyond it)
 private const val ADJUST_REST_MS = 500L    // a finger resting this long mid-drag: the new rhythm plays meanwhile
 private const val IDLE_RESET_MS = 10_000L  // idle this long: hint and full beat come back
 private const val HOLDS_TO_HIDE_HINT = 2
@@ -905,11 +905,31 @@ fun RhythmPlayScreen(
         }
         audioManager.playSoftChime(notes, gapMs = 90, level = 0.14 * volumeGain(settings.toneVolume).coerceAtLeast(0.5f))
     }
-    /** Old wave and presses gone, score cleared, then (if [play]) a change sound and beat 1 a moment later. */
+    /**
+     * Presses and score cleared, then (if [play]) a change sound and the new rhythm, with no pause:
+     * the note sounding now is let finish and the new rhythm starts right where it ends; in a rest,
+     * it starts where the next note was due (the next cycle). That moment is the new beat 1. After a
+     * drag (nothing playing meanwhile) it starts at once.
+     */
     fun restartAfterChange(dir: Int, play: Boolean) {
-        audioManager.stopTone()
-        audioManager.stopTone2()
-        anchors.clear()
+        val t = SystemClock.uptimeMillis()
+        val g = if (play && isPlaying && !adjusting) guideAt(t) else null
+        // Musically: the end of the note under way, or the next note's place
+        val start = g?.let {
+            if (t < it.at) it.at else {
+                val cycleStart = it.at + ((t - it.at) / it.cycleMs) * it.cycleMs
+                val noteEnd = cycleStart + it.noteMs
+                if (t < noteEnd && it.restMs > 0) noteEnd else cycleStart + it.cycleMs
+            }
+        }?.coerceAtLeast(t + CHANGE_MIN_LEAD_MS) ?: (t + CHANGE_MIN_LEAD_MS)
+        if (g == null) { // nothing to let finish: the old wave goes
+            audioManager.stopTone()
+            audioManager.stopTone2()
+            anchors.clear()
+        } else {
+            // The old rhythm plays on up to the start, then gives way
+            while (anchors.isNotEmpty() && anchors.last().at > t) anchors.removeAt(anchors.lastIndex)
+        }
         presses.clear()
         runner.reset()
         restStartedAt = 0L
@@ -919,9 +939,7 @@ fun RhythmPlayScreen(
         val rMs = liveRestMs()
         rhythmSetup[0] = listOf(playBpm.toLong(), noteMs, rMs, settings.timeSignature)
         if (!play) return
-        val t = SystemClock.uptimeMillis()
         playChangeSound(dir)
-        val start = t + maxOf(CHANGE_LEAD_MS, settings.timeSignature.pulseMs(playBpm).toLong())
         if (!isPlaying) startPlaying(start) else {
             setAnchor(GuideAnchor(start, noteMs, rMs))
             lastActivityAt = t

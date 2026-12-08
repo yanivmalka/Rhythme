@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -528,6 +529,21 @@ internal fun GuitarDiagram(
                 val t = measurer.measure(STRING_NAMES[s], tiny)
                 drawText(t, topLeft = Offset(labelW / 2f - t.size.width / 2f, yOf(s) - t.size.height / 2f))
             }
+            // The inlay dots of a real neck (3, 5, 7, 9, a double one at 12, then 15, 17 …), between
+            // the strings, so the position is found on the guitar at a glance
+            for (i in 0 until fretCount) {
+                val f = pos.firstFret + i
+                val fx = x0 + (i + 0.5f) * fw
+                val dotR = minOf(rowH, fw) * 0.13f
+                val inlay = faint.copy(alpha = 0.5f)
+                when (f % 12) {
+                    3, 5, 7, 9 -> if (f > 0) drawCircle(inlay, dotR, Offset(fx, (yOf(2) + yOf(3)) / 2f))
+                    0 -> if (f > 0) {
+                        drawCircle(inlay, dotR, Offset(fx, (yOf(1) + yOf(2)) / 2f))
+                        drawCircle(inlay, dotR, Offset(fx, (yOf(3) + yOf(4)) / 2f))
+                    }
+                }
+            }
             // Fret numbers on top
             for (i in 0 until fretCount) {
                 val t = measurer.measure((pos.firstFret + i).toString(), tiny)
@@ -555,6 +571,62 @@ internal fun GuitarDiagram(
             }
         }
     }
+}
+
+/** "W" for a whole step, "H" for a half step (and their sums for the wider gaps of some scales). */
+private fun stepName(semis: Int): String = when (semis) {
+    1 -> "H"
+    2 -> "W"
+    3 -> "W+H"
+    4 -> "W+W"
+    else -> semis.toString()
+}
+
+/**
+ * The scale's pattern of whole and half steps (W W H W W W H for major), between its note names.
+ * Half steps stand out in gold; the note sounding now ([current], semitones from the root) is lit.
+ */
+@Composable
+internal fun StepPattern(scale: Scale, pitchIndex: Int, current: Int?, modifier: Modifier = Modifier) {
+    if (scale.semitones.size < 2) return
+    val root = rootOf(pitchIndex)
+    val now = current?.let { foldIntoOctave(it) }
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { // music reads left to right
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                scale.semitones.forEachIndexed { i, semi ->
+                    val lit = now != null && (now == semi || (semi == 12 && now == 0) || (semi == 0 && now == 12))
+                    Text(
+                        noteName(root + semi),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (lit) DotInk else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (lit) Gold else if (semi % 12 == 0) RootViolet.copy(alpha = 0.25f) else Color.Transparent)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                    if (i < scale.semitones.size - 1) {
+                        val gap = scale.semitones[i + 1] - semi
+                        Text(
+                            stepName(gap),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (gap == 1) Gold else InkSecondary,
+                            modifier = Modifier
+                                .border(1.dp, (if (gap == 1) Gold else InkSecondary).copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Text(stringResource(R.string.sd_steps_legend), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Where the guitar diagram puts its strings and frets, for drawing and for the finger. */
@@ -851,6 +923,8 @@ internal fun ScaleDiagramDialog(
                         }
                         PianoDiagram(scale, pitchIndex, current, showNames = true, octaveShift = octaveShift, figure = figure, modifier = Modifier.fillMaxWidth().height(if (live) 170.dp else 130.dp), onNoteTap = onTap, onNoteLongPress = onLong, litKey = litKey)
                     }
+                    // Whole and half steps: the scale's pattern, the same in every key
+                    StepPattern(scale, pitchIndex, current, Modifier.fillMaxWidth())
                     if (!live) {
                         Button(onClick = withTap { if (playing) preview.stop() else preview.play(0) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                             Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
