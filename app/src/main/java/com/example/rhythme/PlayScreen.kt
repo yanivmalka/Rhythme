@@ -176,9 +176,6 @@ internal const val FAST_LIGHT_MS = 350L
 internal const val LIMIT_REPEAT_MS = 900L
 /** Note + rest shorter than this: too quick for the ring that closes in before each press. */
 internal const val PRESS_RING_MIN_CYCLE_MS = 700L
-/** While a tempo or note is dragged, the graph shows between this many cycles of the new rhythm. */
-internal const val PREVIEW_MIN_CYCLES = 3L
-internal const val PREVIEW_MAX_CYCLES = 12L
 /** Imitate mode: a note + rest this short or shorter, and the ring turns once a bar instead of once a note. */
 internal const val DEMO_BAR_RING_MS = 700L
 /** No press for this long while the music plays: the player is only listening. */
@@ -2511,12 +2508,9 @@ fun RhythmPlayScreen(
                             holdTargetMs = holdTarget(),
                             holdWindow = releaseCoach.window,
                             beats = if (adjusting) BeatTicks(0.0, pulseMs, timeSignature.pulsesPerBar) else beatTicks,
-                            // Changing: the width stays as it was when the drag began, so the new rhythm
-                            // visibly grows or shrinks (at least one note and rest always fit)
-                            // ...but kept to a sensible view: 3 to 12 cycles (note + rest) of the new rhythm
-                            windowMs = if (adjusting) previewWindowMs.coerceIn(
-                                PREVIEW_MIN_CYCLES * (targetMs + restMs), PREVIEW_MAX_CYCLES * (targetMs + restMs)
-                            ) else windowMs,
+                            // The same width it will have once the finger lifts, so what is seen while
+                            // dragging is exactly what then plays (no jump in the waves' size on release)
+                            windowMs = windowMs,
                             preview = if (adjusting) GuideAnchor(0L, targetMs, restMs) else null,
                             guideAlpha = PULSE_ALPHA[fader.stage(Aid.PULSE)],
                             futureVisible = PULSE_AHEAD[fader.stage(Aid.PULSE)],
