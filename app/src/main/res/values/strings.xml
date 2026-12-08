@@ -409,4 +409,5 @@
     <string name="bg_pause">Pause</string>
     <string name="staff_faster">faster</string>
     <string name="staff_slower">slower</string>
+    <string name="free_melody">Free tune: up and back in phrases</string>
 </resources>

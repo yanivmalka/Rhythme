@@ -108,11 +108,14 @@ class MelodyWalker(private val rnd: Random = Random) {
 
     /** Where the plain walk began in this key: 0 = the root going up, the top = coming down from it. */
     private var startWalk = 0
+    /** The free walk (FreeMelody.kt): up and back a little, in phrases, like a tune. */
+    private val free = FreeMelody(rnd)
 
     /** Back to the start; [fromTop]: from the top of [scale] going down (a key that changed at the top). */
     fun reset(fromTop: Boolean = false, scale: Scale? = null) {
         walk = if (fromTop && scale != null && scale.semitones.size >= 2) scale.semitones.size - 1 else 0
         startWalk = walk
+        free.reset(walk)
         queue.clear()
         figure = emptyList()
         plainSince = 0
@@ -130,6 +133,7 @@ class MelodyWalker(private val rnd: Random = Random) {
         if (scale.semitones.isEmpty()) return
         val top = scale.semitones.size - 1
         walk = (walk / scale.period()) * scale.period() + index.coerceIn(0, top)
+        free.jumpTo(index.coerceIn(0, top))
         queue.clear()
         figure = emptyList()
         plainSince = 0
@@ -137,6 +141,25 @@ class MelodyWalker(private val rnd: Random = Random) {
     }
 
     private fun Scale.half(): Int = (semitones.size - 1).coerceAtLeast(1)
+
+    /** The free walk's next note (no figures there: the tune itself is the variety). */
+    fun nextFree(scale: Scale): Int {
+        if (scale.semitones.size < 2) {
+            current = LiveNote(0, null, emptyList())
+            return 0
+        }
+        queue.clear()
+        figure = emptyList()
+        val semi = scale.semitones[free.next(scale)]
+        current = LiveNote(semi, null, emptyList())
+        return semi
+    }
+
+    /** Free walk: the note just played ended a phrase, after at least [phrases] phrases in this key. */
+    fun freePhraseDone(phrases: Int): Boolean = free.phraseEnded && free.phrases >= phrases
+
+    /** Free walk: the phrase ended on the high root (the next key starts from its top). */
+    fun freeAtTop(scale: Scale): Boolean = scale.semitones.size >= 2 && free.idx == scale.semitones.size - 1
 
     /**
      * Just at a turn of the walk (its top or bottom note has sounded, no figure under way), after at

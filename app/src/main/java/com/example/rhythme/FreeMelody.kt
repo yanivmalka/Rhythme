@@ -1,0 +1,139 @@
+package com.example.rhythme
+
+import kotlin.random.Random
+
+// A free walk in the scale: not only up to the top and down again, but going up and back a little,
+// turning midway, the way a tune moves. It keeps the common rules of melody writing:
+// - Mostly steps to the next note of the scale; now and then a leap (a third or a fourth), and after
+//   a leap a step back the other way (the gap is filled).
+// - The line turns now and then before reaching the end (a partial run up and back), and turns at
+//   the ends of the scale.
+// - A note is sometimes repeated, never more than twice.
+// - It moves in phrases of 6 to 10 notes. A phrase comes to rest on a stable note: the root (low or
+//   high) or the fifth; the last notes steer toward it by step.
+// - A new phrase often repeats the shape of the one before from another note (a sequence), so the
+//   ear recognises it.
+// The key may change only where a phrase comes to rest (PlayScreen: changeDue).
+
+internal class FreeMelody(private val rnd: Random = Random) {
+    /** Index into the scale's notes (0 = root … top = the octave above). */
+    var idx = 0
+        private set
+    private var dir = 1
+    private var afterLeap = 0          // the last move was a leap this way: next a step back
+    private var repeats = 0
+    private var phraseNote = 0
+    private var phraseLen = 8
+    private var target = 0             // where the phrase comes to rest
+    private var shape: List<Int> = emptyList()      // the moves of the last phrase
+    private val moves = ArrayList<Int>()            // the moves of this phrase
+    private var sequence: List<Int>? = null         // this phrase repeats this shape
+    /** The note just played ended a phrase (it rests on a stable note). */
+    var phraseEnded = false
+        private set
+    /** Phrases finished in this key. */
+    var phrases = 0
+        private set
+    private var started = false
+
+    fun reset(startIdx: Int) {
+        idx = startIdx
+        dir = if (startIdx == 0) 1 else -1
+        afterLeap = 0
+        repeats = 0
+        phraseNote = 0
+        phrases = 0
+        phraseEnded = false
+        shape = emptyList()
+        moves.clear()
+        sequence = null
+        started = false
+    }
+
+    /** The player tapped a note: the tune goes on from there, in a new phrase. */
+    fun jumpTo(index: Int) {
+        idx = index
+        phraseNote = 0
+        moves.clear()
+        sequence = null
+        started = true
+    }
+
+    /** Stable notes to end a phrase on: the root, low and high, and the fifth if the scale has one. */
+    private fun stableTargets(scale: Scale): List<Int> {
+        val top = scale.semitones.size - 1
+        val fifth = scale.semitones.indexOf(7)
+        return listOfNotNull(0, top, fifth.takeIf { it > 0 })
+    }
+
+    private fun newPhrase(scale: Scale) {
+        phraseNote = 0
+        phraseLen = rnd.nextInt(6, 11)
+        val targets = stableTargets(scale)
+        // Rest on the root most of the time, on the fifth now and then (a half close)
+        target = if (rnd.nextFloat() < 0.3f && targets.size > 2) targets[2]
+        else targets.take(2).minByOrNull { kotlin.math.abs(it - idx) + rnd.nextInt(0, 3) } ?: 0
+        // A sequence: the last phrase's shape again, from here, if it stays in the scale
+        sequence = shape.takeIf { it.isNotEmpty() && rnd.nextFloat() < 0.35f }?.takeIf { s ->
+            var p = idx
+            s.all { p += it; p in 0..(scale.semitones.size - 1) }
+        }
+        if (sequence != null) phraseLen = sequence!!.size + 1
+        moves.clear()
+    }
+
+    /** The next note: its index into the scale's notes. */
+    fun next(scale: Scale): Int {
+        val top = scale.semitones.size - 1
+        if (top < 1) return 0
+        phraseEnded = false
+        if (!started) { started = true; newPhrase(scale); phraseNote = 1; return idx }
+        if (phraseNote == 0) newPhrase(scale)
+        val left = phraseLen - phraseNote // notes still to come in this phrase, this one included
+        val seq = sequence
+        val move = when {
+            seq != null && phraseNote - 1 < seq.size -> seq[phraseNote - 1]
+            left <= 1 -> target - idx // the phrase lands on its resting note
+            left <= 3 -> { // steer toward it, by step (or stay a moment when already there)
+                val d = target - idx
+                when {
+                    kotlin.math.abs(d) <= 1 && left == 3 -> if (d == 0) (if (idx < top) 1 else -1) else 0
+                    d == 0 -> if (idx > 0) -1 else 1
+                    kotlin.math.abs(d) > left + 1 -> d.coerceIn(-2, 2) // far: a leap helps it arrive
+                    else -> if (d > 0) 1 else -1
+                }
+            }
+            afterLeap != 0 -> -afterLeap // the gap is filled: a step back
+            else -> {
+                val r = rnd.nextFloat()
+                when {
+                    r < 0.08f && repeats < 1 -> 0                       // a repeated note
+                    r < 0.25f -> -dir                                    // the line turns back (a partial run)
+                    r < 0.40f -> dir * rnd.nextInt(2, 4)                 // a leap of a third or a fourth
+                    else -> dir                                          // a step on
+                }
+            }
+        }
+        var to = idx + move
+        // At the ends of the scale the line turns
+        if (to > top) to = if (idx == top) top - 1 else top
+        if (to < 0) to = if (idx == 0) 1 else 0
+        to = to.coerceIn(0, top)
+        val d = to - idx
+        repeats = if (d == 0) repeats + 1 else 0
+        afterLeap = if (kotlin.math.abs(d) >= 2 && seq == null) (if (d > 0) 1 else -1) else 0
+        if (d != 0) dir = if (d > 0) 1 else -1
+        if (to == top) dir = -1
+        if (to == 0) dir = 1
+        moves.add(d)
+        idx = to
+        phraseNote++
+        if (phraseNote >= phraseLen) {
+            phraseEnded = true
+            phrases++
+            shape = moves.toList()
+            phraseNote = 0
+        }
+        return idx
+    }
+}
