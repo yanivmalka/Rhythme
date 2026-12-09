@@ -134,6 +134,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -141,6 +142,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -432,6 +434,15 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private val tpSideState = mutableStateOf(prefs.getBoolean("tp_side_by_side", false))
     /** Two players: side by side (both halves upright) instead of face to face. */
     var tpSideBySide: Boolean get() = tpSideState.value; set(v) { tpSideState.value = v; prefs.edit().putBoolean("tp_side_by_side", v).apply() }
+    private val chordsState = mutableStateOf(prefs.getBoolean("accomp_chords", false))
+    /** Chords of the scale under the melody, one a bar (Accompaniment.kt). */
+    var accompChords: Boolean get() = chordsState.value; set(v) { chordsState.value = v; prefs.edit().putBoolean("accomp_chords", v).apply() }
+    private val drumsState = mutableStateOf(prefs.getBoolean("accomp_drums", false))
+    /** A groove of wooden percussion on the metronome's beats (Accompaniment.kt). */
+    var accompDrums: Boolean get() = drumsState.value; set(v) { drumsState.value = v; prefs.edit().putBoolean("accomp_drums", v).apply() }
+    private val runnerMotionState = mutableStateOf(RunnerMotion.entries.firstOrNull { it.name == prefs.getString("runner_motion", null) } ?: RunnerMotion.SHOW)
+    /** What the man does when he plays by himself: the stage show, a walk along the waves, or hanging from them like a rope. */
+    var runnerMotion: RunnerMotion get() = runnerMotionState.value; set(v) { runnerMotionState.value = v; prefs.edit().putString("runner_motion", v.name).apply() }
     private val runnerPairState = mutableStateOf(prefs.getBoolean("practice_runner_pair", false))
     /** A second little man joins the first when he plays by himself (auto mode). */
     var runnerPair: Boolean get() = runnerPairState.value; set(v) { runnerPairState.value = v; prefs.edit().putBoolean("practice_runner_pair", v).apply() }
@@ -1059,6 +1070,38 @@ fun RhythmPlayScreen(
     }
     LaunchedEffect(playBpm, targetNote) { fader.reset() } // new tempo or note: every aid in full again
 
+    // The accompaniment (each part with its own button): chords of the scale, one a bar, and a
+    // groove of wooden percussion, both on the metronome's beats (Accompaniment.kt)
+    val chordPicker = remember { ChordPicker() }
+    val woodCache = remember { HashMap<WoodHit, FloatArray>() }
+    fun wood(hit: WoodHit, level: Float) {
+        if (level <= 0f) return
+        val base = woodCache.getOrPut(hit) { renderWoodHit(audioManager.outputRate, hit, 1f, hit.ordinal + 3) }
+        audioManager.playBuffer(if (level == 1f) base else FloatArray(base.size) { base[it] * level })
+    }
+    fun accompany(pulse: Int, bar: Int, pulseMs: Double) {
+        if (!systemSoundOn()) return
+        val level = volumeGain(settings.toneVolume) * fader.level(Aid.SOUND)
+        if (settings.accompDrums) {
+            val hit = grooveAt(timeSignature, pulse)
+            if (hit != null) wood(hit, level * (if (hit == WoodHit.LOG && pulse != 0) 0.75f else 1f))
+            val half = (pulseMs / 2).toLong()
+            val lastPulse = pulse == timeSignature.pulsesPerBar - 1
+            if (bar % 4 == 0 && lastPulse && pulseMs >= 220) {
+                // The end of every 4th bar: a little fill on the wood block
+                scope.launch { delay(half); if (isPlaying && !adjusting) wood(WoodHit.BLOCK, level * 0.8f) }
+            } else if (timeSignature != TimeSignature.SIX_EIGHT && pulseMs >= 280) {
+                scope.launch { delay(half); if (isPlaying && !adjusting) wood(WoodHit.SHAKER, level) }
+            }
+        }
+        if (settings.accompChords && pulse == 0) {
+            val chord = chordPicker.next(settings.scale, liveNote?.semi, Math.floorMod(bar - 1, 4))
+            val root = settings.baseHz
+            val ms = (pulseMs * timeSignature.pulsesPerBar).toLong()
+            scope.launch(Dispatchers.Default) { audioManager.playBuffer(renderChord(audioManager.outputRate, root, chord, ms, level)) }
+        }
+    }
+
     // Beat clock: scheduled on absolute times so it never drifts
     LaunchedEffect(isPlaying) { if (!isPlaying) beatInBar = -1 } // next start begins on beat 1
     LaunchedEffect(timeSignature) { beatInBar = -1 }
@@ -1102,6 +1145,7 @@ fun RhythmPlayScreen(
                 else -> false
             }
             if (clickHere && settings.beatSound) audioManager.playClick(beatLevel() * volumeGain(settings.clickVolume), accent)
+            if (settings.accompChords || settings.accompDrums) accompany(beatInBar, bar, interval)
             if (vibOn() && (fader.stage(Aid.VIBRATION) < 3 || beatInBar == 0)) hapticManager.tick(accent)
             n++
         }
@@ -2096,6 +2140,10 @@ fun RhythmPlayScreen(
                             NoteValuePicker(selected = freeNote, timeSignature = timeSignature, onSelect = { freeNote = it; lastResult = null; history.clear() })
                         }
                     }
+                    // The rhythm's automatic change (imitate mode), inside the note row like the others
+                    if (currentLesson == null && demoMode) {
+                        AutoMark(settings.rhythmVary, stringResource(R.string.rhythm_vary)) { settings.rhythmVary = it }
+                    }
                     Box(
                         Modifier
                             .padding(horizontal = 6.dp)
@@ -2595,6 +2643,8 @@ fun RhythmPlayScreen(
                                     runner.stage(SystemClock.uptimeMillis(), t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, isPlaying, guideAt(t))
                                     // Only listening: after a few seconds he plays by himself (and his mate joins, if on)
                                     runner.duo = settings.runnerPair
+                                    runner.motion = settings.runnerMotion
+                                    runner.waveAt = { a -> guideAt(a.toLong()) }
                                     runner.beat = beatTicks // the stage show keeps the metronome's time
                                     runner.autoTick(t, guideAt(t), enabled = isPlaying && !isHolding && !adjusting)
                                     runner.carry(t, t - GRAPH_NOW_AT.toDouble() * currentWindowMs, guideAt(t))
@@ -2705,6 +2755,26 @@ fun RhythmPlayScreen(
                                         onCheckedChange = { settings.runnerPair = it }
                                     )
                                 }
+                                // When he plays by himself: the stage show, a walk on the waves, or hanging from them
+                                Text(
+                                    stringResource(R.string.runner_motion_title), fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp)
+                                )
+                                RunnerMotion.entries.forEach { m ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = settings.practiceRunner, onClick = withTap { settings.runnerMotion = m })
+                                    ) {
+                                        RadioButton(
+                                            selected = settings.runnerMotion == m,
+                                            enabled = settings.practiceRunner,
+                                            onClick = withTap { settings.runnerMotion = m }
+                                        )
+                                        Text(stringResource(m.nameRes), fontSize = 14.sp)
+                                    }
+                                }
                                 FadeSwitches(settings, Aid.PULSE)
                             }
                         }
@@ -2754,6 +2824,14 @@ fun RhythmPlayScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+                        // The accompaniment's two buttons, at the graph's other end: chords, and the wooden drums
+                        Column(
+                            modifier = Modifier.align(Alignment.TopStart).padding(start = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AccompButton(ChordIcon, stringResource(R.string.accomp_chords), settings.accompChords) { settings.accompChords = it }
+                            AccompButton(DrumIcon, stringResource(R.string.accomp_drums), settings.accompDrums) { settings.accompDrums = it }
                         }
                     }
                     val result = lastResult
@@ -3537,25 +3615,81 @@ private fun CycleChip(
     onNext: () -> Unit,
     startPadding: androidx.compose.ui.unit.Dp = 8.dp,
     fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
+    auto: Boolean? = null,
+    autoLabel: String = "",
+    onAuto: (Boolean) -> Unit = {},
     menu: @Composable ColumnScope.(close: () -> Unit) -> Unit
 ) {
     var open by remember { mutableStateOf(false) }
     val more = stringResource(R.string.cd_chip_list)
     Box(Modifier.padding(start = startPadding)) {
-        Text(
-            text,
-            fontSize = fontSize,
-            maxLines = 1,
-            color = MaterialTheme.colorScheme.onSurface,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .border(1.dp, Ink.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
-                .combinedClickable(onLongClickLabel = more, onLongClick = withTap { open = true }, onClick = withTap(onNext))
-                .semantics { contentDescription = "$label: $text" }
-                .padding(horizontal = 9.dp, vertical = 4.dp)
-        )
+        ) {
+            Text(
+                text,
+                fontSize = fontSize,
+                maxLines = 1,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .combinedClickable(onLongClickLabel = more, onLongClick = withTap { open = true }, onClick = withTap(onNext))
+                    .semantics { contentDescription = "$label: $text" }
+                    .padding(start = 9.dp, end = if (auto != null) 3.dp else 9.dp, top = 4.dp, bottom = 4.dp)
+            )
+            if (auto != null) AutoMark(auto, autoLabel, onAuto)
+        }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             menu(this) { open = false }
+        }
+    }
+}
+
+/** A small round on/off button on the graph (the accompaniment's chords, its drums). */
+@Composable
+private fun AccompButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(if (on) StarGold.copy(alpha = 0.25f) else Color.Transparent)
+            .border(1.dp, if (on) StarGold else Ink.copy(alpha = 0.3f), CircleShape)
+            .clickable(onClick = withTap { onChange(!on) })
+            .semantics {
+                contentDescription = label
+                stateDescription = if (on) "on" else "off"
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = if (on) StarGold else Ink.copy(alpha = 0.5f), modifier = Modifier.size(17.dp))
+    }
+}
+
+/**
+ * The automatic change of a control, inside the control itself: "↻", gold when on, faint when off.
+ * A tap opens its small menu (on / off), so it is never switched by a stray touch.
+ */
+@Composable
+private fun AutoMark(on: Boolean, label: String, onChange: (Boolean) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Text(
+            "↻",
+            fontSize = 15.sp,
+            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+            color = if (on) StarGold else Ink.copy(alpha = 0.35f),
+            modifier = Modifier
+                .clickable(onClick = withTap { open = true })
+                .semantics {
+                    contentDescription = label
+                    stateDescription = if (on) "on" else "off"
+                }
+                .padding(start = 4.dp, end = 7.dp, top = 3.dp, bottom = 3.dp)
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            MenuSwitch(label, on, Icons.Filled.Shuffle) { onChange(it); open = false }
         }
     }
 }
@@ -3588,10 +3722,13 @@ private fun ScalePicker(
     onTurns: (Boolean) -> Unit
 ) {
     CycleChip(
-        text = (if (selected == Scale.NONE) "♪" else "♪ " + stringResource(selected.nameRes)) + if (auto) " ↻" else "",
+        text = if (selected == Scale.NONE) "♪" else "♪ " + stringResource(selected.nameRes),
         label = stringResource(R.string.scale_title),
         onNext = { onSelect(Scale.entries[(selected.ordinal + 1) % Scale.entries.size]) },
-        startPadding = 4.dp
+        startPadding = 4.dp,
+        auto = auto,
+        autoLabel = stringResource(R.string.scale_auto),
+        onAuto = onAuto
     ) { close ->
         Scale.entries.forEach { sc ->
             DropdownMenuItem(
@@ -3621,9 +3758,12 @@ private fun StartNotePicker(
     val names = stringArrayResource(R.array.pitch_names)
     val count = PITCHES_HZ.size - 1 // C..B; the high C of the settings list is the octave chip's job
     CycleChip(
-        text = names.getOrElse(selected) { "" } + if (auto) " ↻" else "",
+        text = names.getOrElse(selected) { "" },
         label = stringResource(R.string.start_note_title),
-        onNext = { onSelect((selected.coerceIn(0, count - 1) + 1) % count) }
+        onNext = { onSelect((selected.coerceIn(0, count - 1) + 1) % count) },
+        auto = auto,
+        autoLabel = stringResource(R.string.note_auto),
+        onAuto = onAuto
     ) { close ->
         names.take(count).forEachIndexed { i, name ->
             DropdownMenuItem(
@@ -3677,12 +3817,14 @@ private fun OctaveStepper(
                     .size(20.dp)
             )
             Text(
-                stringResource(R.string.octave_value, octave) + if (auto) " ↻" else "",
+                stringResource(R.string.octave_value, octave),
                 fontSize = 14.sp,
                 maxLines = 1,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.combinedClickable(onLongClickLabel = more, onLongClick = withTap { open = true }, onClick = withTap { open = true })
             )
+            // The automatic change of the octave, inside the octave control like in the others
+            AutoMark(auto, stringResource(R.string.octave_auto), onAuto)
             Icon(
                 Icons.Filled.KeyboardArrowUp,
                 contentDescription = stringResource(R.string.octave_up),

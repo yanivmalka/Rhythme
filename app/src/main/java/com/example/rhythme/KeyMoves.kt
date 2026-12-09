@@ -40,6 +40,45 @@ fun nextKey(
     octaveDir: IntArray,
     rnd: Random = Random
 ): MusicKey {
+    val next = pickKey(cur, changeScale, changeNote, changeOctave, harmonic, octaveDir, rnd)
+    return if (sounds(next) != sounds(cur)) next else moveOn(next, rnd)
+}
+
+/** The pitches a key sounds (pitch classes, plus the octave): what the ear hears change. */
+private fun sounds(k: MusicKey): Pair<Set<Int>, Int> {
+    val root = semitoneOf(k.pitchIndex)
+    return k.scale.semitones.map { Math.floorMod(root + it, 12) }.toSet() to k.octaveShift
+}
+
+/**
+ * A change that would sound the very same notes (C major to A minor, A harmonic minor to E Ahava
+ * Raba, in the same octave) isn't heard as a change: the new key also moves on a fifth or a
+ * fourth (keeping its scale), to the nearest octave, so the notes really change.
+ */
+private fun moveOn(k: MusicKey, rnd: Random): MusicKey {
+    val root = semitoneOf(k.pitchIndex)
+    val options = listOfNotNull(rootIndexOf(root + 7), rootIndexOf(root + 5)).filter { it != k.pitchIndex }
+    if (options.isEmpty()) {
+        val octave = AUTO_OCTAVE_RANGE.filter { it != k.octaveShift }.minByOrNull { kotlin.math.abs(it - k.octaveShift) } ?: k.octaveShift
+        return k.copy(octaveShift = octave)
+    }
+    val index = options.random(rnd)
+    val oldAbs = root + 12 * k.octaveShift
+    val octave = (-1..1).map { k.octaveShift + it }
+        .filter { it in AUTO_OCTAVE_RANGE }
+        .minByOrNull { kotlin.math.abs(semitoneOf(index) + 12 * it - oldAbs) } ?: k.octaveShift
+    return MusicKey(k.scale, index, octave)
+}
+
+private fun pickKey(
+    cur: MusicKey,
+    changeScale: Boolean,
+    changeNote: Boolean,
+    changeOctave: Boolean,
+    harmonic: Boolean,
+    octaveDir: IntArray,
+    rnd: Random
+): MusicKey {
     var scale = cur.scale
     var index = if (cur.pitchIndex >= ROOT_SEMITONES.size) 0 else cur.pitchIndex
     var octave = cur.octaveShift

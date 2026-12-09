@@ -22,7 +22,7 @@ enum class Envelope {
     PIANO,   // a strike that settles to a gentle sustain
     BOWED,   // swells in, then sings with vibrato (violin)
     PLUCK,   // a pluck that dies away to a faint ring (guitar)
-    DRUM     // a hit: a short thump with a burst of noise, then silence
+    DRUM     // a knock on wood: a mallet on a wooden bar (a wood xylophone / wood block), then silence
 }
 
 /**
@@ -41,7 +41,8 @@ enum class Instrument(
     GUITAR(R.string.instrument_guitar, floatArrayOf(1f, 0.55f, 0.4f, 0.2f, 0.12f, 0.06f), Envelope.PLUCK, "guitar"),
     VIOLIN(R.string.instrument_violin, floatArrayOf(1f, 0.5f, 0.33f, 0.25f, 0.2f, 0.17f, 0.14f, 0.12f), Envelope.BOWED, "violin"),
     CLARINET(R.string.instrument_clarinet, floatArrayOf(1f, 0f, 0.45f, 0f, 0.25f, 0f, 0.12f), Envelope.SUSTAIN, "clarinet"),
-    DRUM(R.string.instrument_drum, floatArrayOf(1f, 0.5f, 0.2f), Envelope.DRUM), // a tuned tom-tom (the recording was too muffled)
+    // Was a tuned tom-tom; now a wooden xylophone / wood block, tuned to the note (Yaniv's choice)
+    DRUM(R.string.instrument_drum, floatArrayOf(1f), Envelope.DRUM),
     ORGAN(R.string.instrument_organ, floatArrayOf(1f, 0.5f, 0.33f, 0.25f)),
     PURE(R.string.instrument_pure, floatArrayOf(1f)),
     RETRO(R.string.instrument_retro, floatArrayOf(1f, 0f, 1 / 3f, 0f, 1 / 5f, 0f, 1 / 7f, 0f, 1 / 9f));
@@ -260,6 +261,14 @@ class AudioManager {
         chimeRequests.add(out)
     }
 
+    /** The mixer's sample rate, for sounds rendered elsewhere (the accompaniment). */
+    val outputRate: Int get() = sampleRate
+
+    /** A sound rendered elsewhere (mono, at [outputRate]): mixed in now, like a chime. */
+    fun playBuffer(buffer: FloatArray) {
+        if (buffer.isNotEmpty()) chimeRequests.add(buffer)
+    }
+
     // A button's tap: a soft, low "tok" of 25 ms, well under the music
     private val tap = FloatArray(sampleRate * 25 / 1000) { i ->
         val t = i.toDouble() / sampleRate
@@ -315,7 +324,7 @@ class AudioManager {
             if (clickRequested.getAndSet(false)) { click = clicks[clickAccent]; clickPos = 0 }
             while (true) {
                 val request = chimeRequests.poll() ?: break
-                if (chimes.size >= 8) { chimes.removeAt(0); chimePos.removeAt(0) } // far more than ever overlap
+                if (chimes.size >= 16) { chimes.removeAt(0); chimePos.removeAt(0) } // far more than ever overlap (chords and drums ring on too)
                 chimes.add(request)
                 chimePos.add(0)
             }
@@ -380,12 +389,8 @@ class AudioManager {
                     }
                     Envelope.PLUCK -> wave *= 0.08 + 0.92 * exp(-t * 5)
                     Envelope.DRUM -> {
-                        // A tom-tom: a sharp stick click, then a round tone tuned to the note whose
-                        // pitch falls from above as the skin settles, ringing out in about half a second
                         noise = noise * 1103515245 + 12345
-                        val hiss = (noise shr 16 and 0x7fff) / 16384.0 - 1.0
-                        wave = wave * 1.25 * exp(-t * 7) + hiss * 0.5 * exp(-t * 180)
-                        bend = 1.0 + 0.6 * exp(-t * 28)
+                        wave = woodKnock(phase, t, (noise shr 16 and 0x7fff) / 16384.0 - 1.0)
                     }
                 }
                 }
@@ -419,9 +424,7 @@ class AudioManager {
                             Envelope.PLUCK -> wave2 *= 0.08 + 0.92 * exp(-t2 * 5)
                             Envelope.DRUM -> {
                                 noise2 = noise2 * 1103515245 + 12345
-                                val hiss = (noise2 shr 16 and 0x7fff) / 16384.0 - 1.0
-                                wave2 = wave2 * 1.25 * exp(-t2 * 7) + hiss * 0.5 * exp(-t2 * 180)
-                                bend2 = 1.0 + 0.6 * exp(-t2 * 28)
+                                wave2 = woodKnock(phase2, t2, (noise2 shr 16 and 0x7fff) / 16384.0 - 1.0)
                             }
                         }
                     }
@@ -449,6 +452,17 @@ class AudioManager {
         track.stop()
         track.release()
     }
+
+    /**
+     * A mallet on a wooden bar, tuned to the note: the bar's warm tone (with the marimba's 4th
+     * partial, which dies sooner), a dry knock of wood high above it and a tick of the mallet, all
+     * gone within about half a second. [hiss] is a fresh random value in -1..1.
+     */
+    private fun woodKnock(phase: Double, t: Double, hiss: Double): Double =
+        sin(phase) * exp(-t * 8) +
+            0.32 * sin(4 * phase) * exp(-t * 26) +
+            0.14 * sin(10 * phase) * exp(-t * 85) +
+            hiss * 0.12 * exp(-t * 600)
 
     private fun buildTrack(): AudioTrack {
         val minBytes = AudioTrack.getMinBufferSize(

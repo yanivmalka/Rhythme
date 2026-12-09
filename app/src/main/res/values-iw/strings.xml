@@ -169,7 +169,7 @@
     <string name="vibration_strength_fixed">למנוע הרטט בטלפון הזה יש עוצמה אחת בלבד, ולכן אי אפשר לשנות אותה כאן.</string>
     <string name="instrument_violin">כינור</string>
     <string name="instrument_guitar">גיטרה</string>
-    <string name="instrument_drum">תוף</string>
+    <string name="instrument_drum">קסילופון עץ</string>
     <string name="scale_title">סולם</string>
     <string name="scale_hint">כל תו חדש מנגן את הצעד הבא, במעלה הסולם ובחזרה, החל מהתו שנבחר למעלה.</string>
     <string name="scale_none">תו אחד (בלי סולם)</string>
@@ -410,4 +410,10 @@
     <string name="crash_body">זה מה שהשתבש. אפשר לשתף את זה כדי שיתוקן (שום דבר לא נשלח מעצמו).</string>
     <string name="crash_share">שתף</string>
     <string name="crash_close">סגור</string>
+    <string name="accomp_chords">אקורדים לליווי</string>
+    <string name="accomp_drums">קצב תיפוף (עץ)</string>
+    <string name="runner_motion_title">כשהוא מנגן לבד</string>
+    <string name="runner_motion_show">הופעה על הבמה</string>
+    <string name="runner_motion_walk">הולך על הגלים</string>
+    <string name="runner_motion_hang">נתלה על הגלים כמו על חבל</string>
 </resources>
