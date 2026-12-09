@@ -1,5 +1,9 @@
 package com.example.rhythme
 
+import androidx.compose.material.icons.filled.Repeat
+
+import android.os.SystemClock
+
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -331,26 +335,46 @@ internal class ScalePreview {
     fun stop() { playing = false }
 }
 
-/** A [ScalePreview] that plays through [audio] (null: lights the notes, silent); [enabled] false stops it. */
+/**
+ * A [ScalePreview] that plays through [audio] (null: lights the notes, silent); [enabled] false stops it.
+ * [upAndDown]: up to the top and back down to the first note (the enlarged diagram); [repeat]: again
+ * and again, until stopped or for [maxMs] at most (the "stop by itself" time).
+ */
 @Composable
-internal fun rememberScalePreview(scale: Scale, baseHz: Double, audio: AudioManager?, enabled: Boolean): ScalePreview {
+internal fun rememberScalePreview(
+    scale: Scale,
+    baseHz: Double,
+    audio: AudioManager?,
+    enabled: Boolean,
+    upAndDown: Boolean = false,
+    repeat: Boolean = false,
+    maxMs: Long = 0L
+): ScalePreview {
     val preview = remember { ScalePreview() }
+    val again by rememberUpdatedState(repeat) // switched on or off while it plays: from the next round
     LaunchedEffect(preview.run, preview.playing, enabled, scale, baseHz) {
         if (!preview.playing || !enabled || scale.semitones.isEmpty()) { preview.playing = false; preview.litStep = -1; return@LaunchedEffect }
         val myRun = preview.run // a newer tap starts its own run: this one's ending must not stop it
         val top = scale.semitones.size - 1
         val start = preview.from.coerceIn(0, top)
-        val order = (start..top).toList() + if (start > 0) (top - 1 downTo 0).toList() else emptyList()
+        val began = SystemClock.uptimeMillis()
+        // The first round from the tapped note up, then down; the next rounds up from the bottom
+        var order = (start..top).toList() + if (start > 0 || upAndDown) (top - 1 downTo 0).toList() else emptyList()
         try {
-            for (i in order) {
-                preview.litStep = i
-                if (audio != null) {
-                    audio.frequency = scale.hz(baseHz, i)
-                    audio.startTone(0.4f)
+            while (true) {
+                for (i in order) {
+                    preview.litStep = i
+                    if (audio != null) {
+                        audio.frequency = scale.hz(baseHz, i)
+                        audio.startTone(0.4f)
+                    }
+                    delay(650)
+                    audio?.stopTone()
+                    delay(150)
                 }
-                delay(650)
-                audio?.stopTone()
-                delay(150)
+                if (!again || top == 0) break
+                if (maxMs > 0 && SystemClock.uptimeMillis() - began >= maxMs) break
+                order = (1..top).toList() + (top - 1 downTo 0).toList() // the bottom note already sounded
             }
         } finally {
             if (preview.run == myRun) {
@@ -850,6 +874,10 @@ internal fun ScaleDiagramDialog(
     onPickRoot: ((Int) -> Boolean)? = null,
     litKey: Boolean = false,
     onLitKeyChange: ((Boolean) -> Unit)? = null,
+    /** The slow play-through goes up and down again and again (until stopped, or [maxSec]). */
+    repeat: Boolean = false,
+    onRepeatChange: (Boolean) -> Unit = {},
+    maxSec: Int = 0,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -862,7 +890,7 @@ internal fun ScaleDiagramDialog(
             // The slow play-through, about one note every 0.8 s, from the first note or from a
             // tapped key (only when the practice isn't playing: never two rhythms over the same
             // scale; while it plays, a tapped key moves the practice itself to that note)
-            val preview = rememberScalePreview(scale, baseHz, audio, enabled = !live)
+            val preview = rememberScalePreview(scale, baseHz, audio, enabled = !live, upAndDown = true, repeat = repeat, maxMs = maxSec * 1000L)
             val playing = preview.playing
             val litStep = preview.litStep
             val steps = scale.semitones.size
@@ -940,9 +968,21 @@ internal fun ScaleDiagramDialog(
                     // Whole and half steps: the scale's pattern, the same in every key
                     StepPattern(scale, pitchIndex, current, Modifier.fillMaxWidth())
                     if (!live) {
-                        Button(onClick = withTap { if (playing) preview.stop() else preview.play(0) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                            Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
-                            Text(stringResource(if (playing) R.string.sd_stop else R.string.sd_play), modifier = Modifier.padding(start = 8.dp))
+                        // Up and down; with "repeat", again and again until stopped (or the stop-by-itself time)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = withTap { if (playing) preview.stop() else preview.play(0) }, modifier = Modifier.weight(1f).height(52.dp)) {
+                                Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow, contentDescription = null)
+                                Text(stringResource(if (playing) R.string.sd_stop else R.string.sd_play_updown), modifier = Modifier.padding(start = 8.dp))
+                            }
+                            FilterChip(
+                                selected = repeat,
+                                onClick = withTap { onRepeatChange(!repeat) },
+                                label = { Text(stringResource(R.string.sd_repeat)) },
+                                leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            )
+                        }
+                        if (repeat && maxSec > 0) {
+                            Text(stringResource(R.string.sd_repeat_hint, formatSeconds(maxSec)), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

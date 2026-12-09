@@ -420,4 +420,17 @@
     <string name="runner_motion_show">A show across the stage</string>
     <string name="runner_motion_walk">Walks on the waves</string>
     <string name="runner_motion_hang">Hangs from the waves like a rope</string>
+    <string name="sd_play_updown">Play up and down</string>
+    <string name="sd_repeat">Repeat</string>
+    <string name="sd_repeat_hint">Again and again until stopped, %1$s at most (the stop-by-itself time)</string>
+    <string name="melody_art">The tune drawn on the pad</string>
+    <string name="style_title">Improvisation style</string>
+    <string name="style_free">Free</string>
+    <string name="style_calm">Calm</string>
+    <string name="style_scary">Scary</string>
+    <string name="style_rhythmic">Rhythmic</string>
+    <string name="style_pop">Pop</string>
+    <string name="style_rock">Rock</string>
+    <string name="style_classical">Classical</string>
+    <string name="style_hasidic">Hasidic</string>
 </resources>

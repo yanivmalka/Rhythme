@@ -416,4 +416,17 @@
     <string name="runner_motion_show">הופעה על הבמה</string>
     <string name="runner_motion_walk">הולך על הגלים</string>
     <string name="runner_motion_hang">נתלה על הגלים כמו על חבל</string>
+    <string name="sd_play_updown">נגן עולה ויורד</string>
+    <string name="sd_repeat">חזרה</string>
+    <string name="sd_repeat_hint">שוב ושוב עד עצירה, לכל היותר %1$s (זמן העצירה האוטומטית)</string>
+    <string name="melody_art">המנגינה מצוירת על הלחצן</string>
+    <string name="style_title">סגנון אלתור</string>
+    <string name="style_free">חופשי</string>
+    <string name="style_calm">רגוע</string>
+    <string name="style_scary">מפחיד</string>
+    <string name="style_rhythmic">קצבי</string>
+    <string name="style_pop">פופ</string>
+    <string name="style_rock">רוק</string>
+    <string name="style_classical">קלאסי</string>
+    <string name="style_hasidic">חסידי</string>
 </resources>

@@ -110,6 +110,8 @@ class MelodyWalker(private val rnd: Random = Random) {
     private var startWalk = 0
     /** The free walk (FreeMelody.kt): up and back a little, in phrases, like a tune. */
     private val free = FreeMelody(rnd)
+    /** The improvisation's style, for the free walk. */
+    var style: ImprovStyle get() = free.style; set(v) { free.style = v }
 
     /** Back to the start; [fromTop]: from the top of [scale] going down (a key that changed at the top). */
     fun reset(fromTop: Boolean = false, scale: Scale? = null) {

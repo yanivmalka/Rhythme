@@ -16,6 +16,8 @@ import kotlin.random.Random
 // - A tune that came out well (a phrase that came home to the root) is kept for a while and played
 //   again soon, note for note when it can start from the same note, else from where the line is:
 //   the ear meets it again and it becomes the piece's own tune, even across a change of key.
+// - The improvisation's style (ImprovStyle) sets how often notes repeat, turn and leap, the
+//   phrases' length, how often shapes and tunes come back, and whether each tune is said twice.
 // The key may change only where a phrase comes to rest (PlayScreen: changeDue).
 
 /** A phrase kept to be played again: where it began (index into the scale) and its moves. */
@@ -46,6 +48,10 @@ internal class FreeMelody(private val rnd: Random = Random) {
     private var phraseCount = 0       // phrases ever played (the motifs' clock)
     private var phraseStart = 0       // where this phrase began
     private var recalling: Motif? = null
+    /** The style of the improvisation (set by the screen). */
+    var style = ImprovStyle.FREE
+    private var pairNext = false      // the phrase just ended is said again (a style in pairs)
+    private var pairing = false       // this phrase is that second time
 
     fun reset(startIdx: Int) {
         idx = startIdx
@@ -87,13 +93,27 @@ internal class FreeMelody(private val rnd: Random = Random) {
         phraseNote = 0
         phraseStart = idx
         recalling = null
+        pairing = false
         val top = scale.semitones.size - 1
+        // A style in pairs: the tune just played, once more, note for note (A A B B)
+        if (pairNext && mayRecall) {
+            pairNext = false
+            val s = shape
+            if (s.size >= 3 && fits(s, idx, top) && (idx + s.sum()) in stableTargets(scale)) {
+                pairing = true
+                sequence = s
+                phraseLen = s.size
+                target = idx + s.sum()
+                moves.clear()
+                return
+            }
+        }
         // A kept tune comes back soon: not right after itself, at most twice, within a few phrases
         motifs.removeAll { phraseCount - it.born > 8 || it.uses >= 2 }
         val stable = stableTargets(scale)
         // ...and, played from here, it still comes to rest on a stable note
         val back = motifs.filter { m -> phraseCount - m.born >= 2 && fits(m.moves, idx, top) && (idx + m.moves.sum()) in stable }
-        if (mayRecall && back.isNotEmpty() && rnd.nextFloat() < 0.45f) {
+        if (mayRecall && back.isNotEmpty() && rnd.nextFloat() < style.recall) {
             val m = back.firstOrNull { it.start == idx } ?: back.random(rnd) // note for note when it can
             m.uses++
             recalling = m
@@ -105,13 +125,13 @@ internal class FreeMelody(private val rnd: Random = Random) {
             moves.clear()
             return
         }
-        phraseLen = rnd.nextInt(6, 11)
+        phraseLen = rnd.nextInt(style.phrase.first, style.phrase.last + 1)
         val targets = stableTargets(scale)
         // Rest on the root most of the time, on the fifth now and then (a half close)
         target = if (rnd.nextFloat() < 0.3f && targets.size > 2) targets[2]
         else targets.take(2).minByOrNull { kotlin.math.abs(it - idx) + rnd.nextInt(0, 3) } ?: 0
         // A sequence: the last phrase's shape again, from here, if it stays in the scale
-        sequence = shape.takeIf { it.isNotEmpty() && rnd.nextFloat() < 0.35f }?.takeIf { s ->
+        sequence = shape.takeIf { it.isNotEmpty() && rnd.nextFloat() < style.sequence }?.takeIf { s ->
             var p = idx
             s.all { p += it; p in 0..(scale.semitones.size - 1) }
         }
@@ -143,11 +163,12 @@ internal class FreeMelody(private val rnd: Random = Random) {
             afterLeap != 0 -> -afterLeap // the gap is filled: a step back
             else -> {
                 val r = rnd.nextFloat()
+                val st = style
                 when {
-                    r < 0.08f && repeats < 1 -> 0                       // a repeated note
-                    r < 0.25f -> -dir                                    // the line turns back (a partial run)
-                    r < 0.40f -> dir * rnd.nextInt(2, 4)                 // a leap of a third or a fourth
-                    else -> dir                                          // a step on
+                    r < st.repeat && repeats < st.repeatsMax -> 0                          // a repeated note
+                    r < st.repeat + st.turn -> -dir                                         // the line turns back (a partial run)
+                    r < st.repeat + st.turn + st.leap -> dir * rnd.nextInt(2, st.leapMax + 1) // a leap
+                    else -> dir                                                             // a step on
                 }
             }
         }
@@ -175,6 +196,8 @@ internal class FreeMelody(private val rnd: Random = Random) {
                 motifs.add(Motif(phraseStart, shape, phraseCount))
                 while (motifs.size > 3) motifs.removeAt(0)
             }
+            // A style in pairs: a new tune is said twice (not its second time, not a returning one)
+            pairNext = style.pairs && !pairing && recalling == null
             recalling = null
             phraseNote = 0
         }
