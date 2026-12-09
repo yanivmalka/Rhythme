@@ -27,14 +27,24 @@ class ChordPicker(private val rnd: Random = Random) {
      * The chord of this bar: semitones from the starting note (root first, then the others above it),
      * holding [melodySemi] (the note playing now) when one fits. [barInPhrase]: 0..3.
      */
-    fun next(scale: Scale, melodySemi: Int?, barInPhrase: Int): IntArray {
+    fun next(scale: Scale, melodySemi: Int?, barInPhrase: Int, style: ImprovStyle = ImprovStyle.FREE): IntArray {
         val notes = scale.octaveNotes()
         val n = notes.size
         if (n < 3) return intArrayOf(0, 7) // one note only: an open fifth on it
         fun tone(d: Int, k: Int): Int { val i = d + 2 * k; return notes[i % n] + 12 * (i / n) }
-        fun chord(d: Int) = intArrayOf(tone(d, 0), tone(d, 1), tone(d, 2))
-        // The usual degrees for a 7-note scale; a smaller one uses its own steps
-        val degrees = if (n >= 7) listOf(0, 4, 3, 5, 1) else listOf(0, n / 2, n - 2, 1).distinct().filter { it in 0 until n }
+        // A power chord (rock): the root, its fifth and its octave; else the scale's triad
+        fun chord(d: Int): IntArray {
+            val r = tone(d, 0)
+            return if (style.power) intArrayOf(r, r + 7, r + 12) else intArrayOf(r, tone(d, 1), tone(d, 2))
+        }
+        // A style with a fixed round of chords (pop): one a bar, whatever the tune does
+        style.progression?.takeIf { n >= 7 }?.let { prog ->
+            val d = prog[Math.floorMod(barInPhrase, prog.size)]
+            last = d
+            return chord(d)
+        }
+        // The style's degrees for a 7-note scale; a smaller one uses its own steps
+        val degrees = if (n >= 7) style.chords.filter { it < n } else listOf(0, n / 2, n - 2, 1).distinct().filter { it in 0 until n }
         val pc = melodySemi?.let { Math.floorMod(it, 12) }
         fun holds(d: Int) = pc == null || chord(d).any { Math.floorMod(it, 12) == pc }
         val cadence = n >= 7 && barInPhrase == 3
@@ -110,7 +120,13 @@ fun renderWoodHit(rate: Int, hit: WoodHit, level: Float, seed: Int = 1): FloatAr
 }
 
 /** The groove for one pulse of the bar: what sounds on it, and whether a shaker comes between it and the next. */
-fun grooveAt(ts: TimeSignature, pulse: Int): WoodHit? = when (ts) {
+fun grooveAt(ts: TimeSignature, pulse: Int, style: ImprovStyle = ImprovStyle.FREE): WoodHit? = when {
+    // A soft style: the low drum only on the bar's first beat, the rest light ticks
+    style.softDrums -> if (pulse == 0) WoodHit.LOG else WoodHit.TICK
+    else -> grooveOf(ts, pulse)
+}
+
+private fun grooveOf(ts: TimeSignature, pulse: Int): WoodHit? = when (ts) {
     TimeSignature.TWO_FOUR -> if (pulse == 0) WoodHit.LOG else WoodHit.BLOCK
     TimeSignature.THREE_FOUR -> if (pulse == 0) WoodHit.LOG else WoodHit.TICK
     TimeSignature.FOUR_FOUR -> if (pulse % 2 == 0) WoodHit.LOG else WoodHit.BLOCK

@@ -434,6 +434,15 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private val tpSideState = mutableStateOf(prefs.getBoolean("tp_side_by_side", false))
     /** Two players: side by side (both halves upright) instead of face to face. */
     var tpSideBySide: Boolean get() = tpSideState.value; set(v) { tpSideState.value = v; prefs.edit().putBoolean("tp_side_by_side", v).apply() }
+    private val styleState = mutableStateOf(ImprovStyle.entries.firstOrNull { it.name == prefs.getString("improv_style", null) } ?: ImprovStyle.FREE)
+    /** The improvisation's style (ImprovStyle.kt): how the free tune moves, its scales, chords and drums. */
+    var improvStyle: ImprovStyle get() = styleState.value; set(v) { styleState.value = v; prefs.edit().putString("improv_style", v.name).apply() }
+    private val melodyArtState = mutableStateOf(prefs.getBoolean("melody_art", true))
+    /** While the app plays by itself, the pad shows the tune drawn as it plays (instead of words). */
+    var melodyArt: Boolean get() = melodyArtState.value; set(v) { melodyArtState.value = v; prefs.edit().putBoolean("melody_art", v).apply() }
+    private val diagramRepeatState = mutableStateOf(prefs.getBoolean("diagram_repeat", false))
+    /** The enlarged diagram's play-through goes up and down again and again (until stopped, or the stop-by-itself time). */
+    var diagramRepeat: Boolean get() = diagramRepeatState.value; set(v) { diagramRepeatState.value = v; prefs.edit().putBoolean("diagram_repeat", v).apply() }
     private val chordsState = mutableStateOf(prefs.getBoolean("accomp_chords", false))
     /** Chords of the scale under the melody, one a bar (Accompaniment.kt). */
     var accompChords: Boolean get() = chordsState.value; set(v) { chordsState.value = v; prefs.edit().putBoolean("accomp_chords", v).apply() }
@@ -760,6 +769,17 @@ fun RhythmPlayScreen(
     // player's rhythm settles, plainer again when it slips (Melody.kt)
     val melody = remember { MelodyWalker() }
     var liveNote by remember { mutableStateOf<LiveNote?>(null) } // what the scale diagram lights
+    val liveSerial = remember { IntArray(1) }
+    /**
+     * The diagram lights a note when it is heard, not when it is started: the speaker plays a
+     * sound some tens of ms after it begins (its buffer), so the picture waits as long.
+     */
+    fun showLive(n: LiveNote?) {
+        val my = ++liveSerial[0]
+        val lag = if (soundEnabled && n != null) audioManager.outputLatencyMs else 0L
+        if (lag < 12L) liveNote = n
+        else scope.launch { delay(lag); if (liveSerial[0] == my) liveNote = n }
+    }
     var showScaleDialog by remember { mutableStateOf(false) }
     var restOpen by remember { mutableStateOf(false) } // the row of rests under the note row
     var graphMenu by remember { mutableStateOf(false) }
@@ -806,7 +826,7 @@ fun RhythmPlayScreen(
     fun resetWalk() {
         scaleStep[0] = 0
         melody.reset()
-        liveNote = null
+        showLive(null)
         pendingKey[0] = null
         pendingLeadHz = null
     }
@@ -836,6 +856,7 @@ fun RhythmPlayScreen(
             melody.reset(fromTop, settings.scale) // the new key starts from its first note, or from its top after a way up
         }
         scaleStep[0]++
+        melody.style = settings.improvStyle
         val semi = if (freeOn()) melody.nextFree(settings.scale) else melody.next(
             settings.scale,
             if (settings.listenRichMusic && onlyListening()) MUSIC_LEVELS else musicLevel.level,
@@ -844,7 +865,7 @@ fun RhythmPlayScreen(
             nearEnd = nearChange()
         )
         // With its length in the music now, so the staff can write it and show a change of rhythm
-        liveNote = melody.current?.let { n ->
+        showLive(melody.current?.let { n ->
             val g = noteNear(SystemClock.uptimeMillis())
             if (g == null) n else {
                 val change = when {
@@ -856,11 +877,16 @@ fun RhythmPlayScreen(
                 lastNoteCycle[0] = g.cycleMs
                 n.copy(rhythm = NoteRhythm(g.cycleMs * playBpm / 60000f, change))
             }
-        }
+        })
         val hz = settings.baseHz * Math.pow(2.0, semi / 12.0)
         // The next note starts a new key: plan it now, so its leading tone can sound in this note's rest
         if (anyAuto() && changeDue() && pendingKey[0] == null) {
-            val k = nextKey(currentKey(), settings.scaleAuto, settings.noteAuto, settings.octaveAuto, settings.harmonicMoves, octaveDir)
+            val k = nextKey(currentKey(), settings.scaleAuto, settings.noteAuto, settings.octaveAuto, settings.harmonicMoves, octaveDir).let { k ->
+                // A style keeps to its own scales
+                val st = settings.improvStyle
+                if (st.scales.isEmpty() || k.scale in st.scales) k
+                else k.copy(scale = st.scales.filter { it != settings.scale }.randomOrNull() ?: st.scales.first())
+            }
             pendingKey[0] = k
             pendingLeadHz = if (settings.harmonicMoves) k.leadingToneHz else null
         }
@@ -1082,20 +1108,28 @@ fun RhythmPlayScreen(
     fun accompany(pulse: Int, bar: Int, pulseMs: Double) {
         if (!systemSoundOn()) return
         val level = volumeGain(settings.toneVolume) * fader.level(Aid.SOUND)
+        val style = settings.improvStyle
         if (settings.accompDrums) {
-            val hit = grooveAt(timeSignature, pulse)
-            if (hit != null) wood(hit, level * (if (hit == WoodHit.LOG && pulse != 0) 0.75f else 1f))
+            val drums = level * (if (style.softDrums) 0.6f else 1f)
+            val hit = grooveAt(timeSignature, pulse, style)
+            if (hit != null) wood(hit, drums * (if (hit == WoodHit.LOG && pulse != 0) 0.75f else 1f))
             val half = (pulseMs / 2).toLong()
             val lastPulse = pulse == timeSignature.pulsesPerBar - 1
-            if (bar % 4 == 0 && lastPulse && pulseMs >= 220) {
+            if (style.busyDrums && pulseMs >= 200) {
+                // A busy style: a shaker on every half beat, and a kick before the 3rd beat of 4/4
+                val kick = timeSignature == TimeSignature.FOUR_FOUR && pulse == 1
+                scope.launch { delay(half); if (isPlaying && !adjusting) wood(if (kick) WoodHit.LOG else WoodHit.SHAKER, drums * (if (kick) 0.7f else 1f)) }
+            } else if (style.softDrums) {
+                // A soft style: no fill, no shaker
+            } else if (bar % 4 == 0 && lastPulse && pulseMs >= 220) {
                 // The end of every 4th bar: a little fill on the wood block
-                scope.launch { delay(half); if (isPlaying && !adjusting) wood(WoodHit.BLOCK, level * 0.8f) }
+                scope.launch { delay(half); if (isPlaying && !adjusting) wood(WoodHit.BLOCK, drums * 0.8f) }
             } else if (timeSignature != TimeSignature.SIX_EIGHT && pulseMs >= 280) {
-                scope.launch { delay(half); if (isPlaying && !adjusting) wood(WoodHit.SHAKER, level) }
+                scope.launch { delay(half); if (isPlaying && !adjusting) wood(WoodHit.SHAKER, drums) }
             }
         }
         if (settings.accompChords && pulse == 0) {
-            val chord = chordPicker.next(settings.scale, liveNote?.semi, Math.floorMod(bar - 1, 4))
+            val chord = chordPicker.next(settings.scale, liveNote?.semi, Math.floorMod(bar - 1, 4), style)
             val root = settings.baseHz
             val ms = (pulseMs * timeSignature.pulsesPerBar).toLong()
             scope.launch(Dispatchers.Default) { audioManager.playBuffer(renderChord(audioManager.outputRate, root, chord, ms, level)) }
@@ -1896,7 +1930,7 @@ fun RhythmPlayScreen(
                         )
                     }
 
-                    ModeButton(demoMode = demoMode, onSelect = { demoMode = it }, vary = settings.rhythmVary, onVary = { settings.rhythmVary = it })
+                    ModeButton(demoMode = demoMode, onSelect = { demoMode = it }, vary = settings.rhythmVary, onVary = { settings.rhythmVary = it }, art = settings.melodyArt, onArt = { settings.melodyArt = it })
 
                     IconButton(onClick = withTap(onOpenLessons), modifier = Modifier.size(40.dp)) {
                         Icon(
@@ -2050,6 +2084,16 @@ fun RhythmPlayScreen(
                         turns = settings.keyAtTurns,
                         onTurns = { settings.keyAtTurns = it }
                     )
+                    // The improvisation's style: choosing one plays the free tune, in a scale of the style
+                    StylePicker(settings.improvStyle) { st ->
+                        settings.improvStyle = st
+                        if (st != ImprovStyle.FREE) {
+                            settings.freeMelody = true
+                            val sc = st.scaleFor(settings.scale)
+                            if (sc != settings.scale && settings.scale != Scale.NONE) settings.scale = sc
+                        }
+                        restartFromTop()
+                    }
                     if (settings.scale != Scale.NONE) {
                         DiagramButtons(
                             visible = settings.scaleDiagram,
@@ -2093,7 +2137,10 @@ fun RhythmPlayScreen(
                         onLiveNoteTap = { jumpToNote(it) },
                         onPickRoot = { pickRoot(it) },
                         litKey = settings.diagramLitKey,
-                        onLitKeyChange = { settings.diagramLitKey = it }
+                        onLitKeyChange = { settings.diagramLitKey = it },
+                        repeat = settings.diagramRepeat,
+                        onRepeatChange = { settings.diagramRepeat = it },
+                        maxSec = settings.autoStopSec
                     ) { showScaleDialog = false }
                 }
 
@@ -2525,8 +2572,11 @@ fun RhythmPlayScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
+                        // The app playing by itself: instead of words, the tune drawn as it plays (MelodyArt.kt)
+                        val art = demoMode && isPlaying && settings.melodyArt
+                        if (art) MelodyArt(liveNote, (60000.0 / playBpm).toLong(), Modifier.fillMaxSize().padding(12.dp).clip(CircleShape))
                         if (isPlaying) BarDots(timeSignature, beatInBar, Modifier.align(Alignment.BottomCenter).padding(bottom = 34.dp).alpha(PULSE_ALPHA[fader.stage(Aid.PULSE)]))
-                        PadLabel(
+                        if (!art) PadLabel(
                             holdPhase = {
                                 if (!isHolding) 0 else {
                                     val p = (clock.longValue - startTime).toFloat() / holdTarget()
@@ -3205,7 +3255,7 @@ private fun lapShade(c: Color): Color =
  * icon shows that it opens a choice; the menu names both options.
  */
 @Composable
-private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit, vary: Boolean, onVary: (Boolean) -> Unit) {
+private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit, vary: Boolean, onVary: (Boolean) -> Unit, art: Boolean, onArt: (Boolean) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val label = stringResource(R.string.cd_mode_toggle)
     Box {
@@ -3254,6 +3304,12 @@ private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit, vary: Boo
                 leadingIcon = { Checkbox(checked = vary, onCheckedChange = null) },
                 text = { Text(stringResource(R.string.rhythm_vary)) },
                 onClick = withTap { onVary(!vary) }
+            )
+            // Imitate mode: the pad shows the tune drawn as it plays, instead of words
+            DropdownMenuItem(
+                leadingIcon = { Checkbox(checked = art, onCheckedChange = null) },
+                text = { Text(stringResource(R.string.melody_art)) },
+                onClick = withTap { onArt(!art) }
             )
         }
     }
@@ -3740,6 +3796,23 @@ private fun ScalePicker(
         MenuSwitch(stringResource(R.string.scale_auto), auto, Icons.Filled.Shuffle, onAuto)
         MenuSwitch(stringResource(R.string.harmonic_title), harmonic, Icons.Filled.MusicNote, onHarmonic)
         MenuSwitch(stringResource(R.string.key_at_turns), turns, Icons.Filled.SwapVert, onTurns)
+    }
+}
+
+/** The improvisation's style: a tap moves to the next style, a long press opens the list. */
+@Composable
+private fun StylePicker(selected: ImprovStyle, onSelect: (ImprovStyle) -> Unit) {
+    CycleChip(
+        text = "🎭 " + stringResource(selected.nameRes),
+        label = stringResource(R.string.style_title),
+        onNext = { onSelect(ImprovStyle.entries[(selected.ordinal + 1) % ImprovStyle.entries.size]) }
+    ) { close ->
+        ImprovStyle.entries.forEach { st ->
+            DropdownMenuItem(
+                text = { Text(stringResource(st.nameRes), color = if (st == selected) MaterialTheme.colorScheme.primary else Color.Unspecified) },
+                onClick = withTap { close(); onSelect(st) }
+            )
+        }
     }
 }
 

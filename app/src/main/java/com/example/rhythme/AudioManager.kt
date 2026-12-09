@@ -3,6 +3,7 @@ package com.example.rhythme
 import android.content.res.AssetManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.os.Build
 import android.os.Process
@@ -261,6 +262,13 @@ class AudioManager {
         chimeRequests.add(out)
     }
 
+    /**
+     * How long a sound started now takes to be heard (the queue ahead of it in the speaker's
+     * buffer), measured as it plays: pictures of a note wait this long, so they light with the sound.
+     */
+    @Volatile var outputLatencyMs = 0L
+        private set
+
     /** The mixer's sample rate, for sounds rendered elsewhere (the accompaniment). */
     val outputRate: Int get() = sampleRate
 
@@ -319,6 +327,11 @@ class AudioManager {
         var clickPos = click.size
         val chimes = ArrayList<FloatArray>() // bells ringing now, each with its own position
         val chimePos = ArrayList<Int>()
+        // How long a sound started now takes to come out of the speaker (what is queued ahead of it)
+        var framesWritten = 0L
+        var chunks = 0
+        val stamp = AudioTimestamp()
+        outputLatencyMs = (track.bufferSizeInFrames * 1000L / sampleRate).coerceIn(10L, 300L) // until measured
 
         while (running) {
             if (clickRequested.getAndSet(false)) { click = clicks[clickAccent]; clickPos = 0 }
@@ -447,6 +460,13 @@ class AudioManager {
                 if (chimePos[c] >= chimes[c].size) { chimes.removeAt(c); chimePos.removeAt(c) }
             }
             track.write(buffer, 0, chunkSize) // blocks, pacing the loop
+            framesWritten += chunkSize
+            if (++chunks % 25 == 0 && track.getTimestamp(stamp)) {
+                val queuedMs = (framesWritten - stamp.framePosition) * 1000.0 / sampleRate
+                val playedSinceMs = (System.nanoTime() - stamp.nanoTime) / 1e6
+                val ms = queuedMs - playedSinceMs + 5.0 // + half a chunk: a request waits for the next one
+                if (ms in 0.0..800.0) outputLatencyMs = ((outputLatencyMs * 3 + ms.toLong()) / 4) // smoothed
+            }
         }
 
         track.stop()
