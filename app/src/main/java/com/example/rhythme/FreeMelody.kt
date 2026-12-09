@@ -13,7 +13,13 @@ import kotlin.random.Random
 //   high) or the fifth; the last notes steer toward it by step.
 // - A new phrase often repeats the shape of the one before from another note (a sequence), so the
 //   ear recognises it.
+// - A tune that came out well (a phrase that came home to the root) is kept for a while and played
+//   again soon, note for note when it can start from the same note, else from where the line is:
+//   the ear meets it again and it becomes the piece's own tune, even across a change of key.
 // The key may change only where a phrase comes to rest (PlayScreen: changeDue).
+
+/** A phrase kept to be played again: where it began (index into the scale) and its moves. */
+private class Motif(val start: Int, val moves: List<Int>, val born: Int) { var uses = 0 }
 
 internal class FreeMelody(private val rnd: Random = Random) {
     /** Index into the scale's notes (0 = root … top = the octave above). */
@@ -35,6 +41,11 @@ internal class FreeMelody(private val rnd: Random = Random) {
     var phrases = 0
         private set
     private var started = false
+    // Tunes kept to come back (they survive a change of key: the moves are steps of the scale)
+    private val motifs = ArrayList<Motif>()
+    private var phraseCount = 0       // phrases ever played (the motifs' clock)
+    private var phraseStart = 0       // where this phrase began
+    private var recalling: Motif? = null
 
     fun reset(startIdx: Int) {
         idx = startIdx
@@ -66,8 +77,34 @@ internal class FreeMelody(private val rnd: Random = Random) {
         return listOfNotNull(0, top, fifth.takeIf { it > 0 })
     }
 
-    private fun newPhrase(scale: Scale) {
+    /** The moves of [m] from [from] stay inside the scale (0..[top]). */
+    private fun fits(m: List<Int>, from: Int, top: Int): Boolean {
+        var p = from
+        return m.all { p += it; p in 0..top }
+    }
+
+    private fun newPhrase(scale: Scale, mayRecall: Boolean = true) {
         phraseNote = 0
+        phraseStart = idx
+        recalling = null
+        val top = scale.semitones.size - 1
+        // A kept tune comes back soon: not right after itself, at most twice, within a few phrases
+        motifs.removeAll { phraseCount - it.born > 8 || it.uses >= 2 }
+        val stable = stableTargets(scale)
+        // ...and, played from here, it still comes to rest on a stable note
+        val back = motifs.filter { m -> phraseCount - m.born >= 2 && fits(m.moves, idx, top) && (idx + m.moves.sum()) in stable }
+        if (mayRecall && back.isNotEmpty() && rnd.nextFloat() < 0.45f) {
+            val m = back.firstOrNull { it.start == idx } ?: back.random(rnd) // note for note when it can
+            m.uses++
+            recalling = m
+            sequence = m.moves
+            phraseLen = m.moves.size
+            var p = idx
+            m.moves.forEach { p += it }
+            target = p
+            moves.clear()
+            return
+        }
         phraseLen = rnd.nextInt(6, 11)
         val targets = stableTargets(scale)
         // Rest on the root most of the time, on the fifth now and then (a half close)
@@ -87,7 +124,7 @@ internal class FreeMelody(private val rnd: Random = Random) {
         val top = scale.semitones.size - 1
         if (top < 1) return 0
         phraseEnded = false
-        if (!started) { started = true; newPhrase(scale); phraseNote = 1; return idx }
+        if (!started) { started = true; newPhrase(scale, mayRecall = false); phraseNote = 1; return idx }
         if (phraseNote == 0) newPhrase(scale)
         val left = phraseLen - phraseNote // notes still to come in this phrase, this one included
         val seq = sequence
@@ -131,7 +168,14 @@ internal class FreeMelody(private val rnd: Random = Random) {
         if (phraseNote >= phraseLen) {
             phraseEnded = true
             phrases++
+            phraseCount++
             shape = moves.toList()
+            // A phrase that came home to the root sounds like a tune: kept, to come back soon
+            if (recalling == null && (idx == 0 || idx == top) && shape.size >= 4 && motifs.none { it.moves == shape }) {
+                motifs.add(Motif(phraseStart, shape, phraseCount))
+                while (motifs.size > 3) motifs.removeAt(0)
+            }
+            recalling = null
             phraseNote = 0
         }
         return idx

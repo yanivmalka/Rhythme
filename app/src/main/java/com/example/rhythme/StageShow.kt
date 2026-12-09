@@ -29,6 +29,9 @@ import kotlin.random.Random
 // An act lasts a few bars, then the next one, never the same twice in a row. Between acts they run
 // to their new places. Positions are shares of the stage's width; heights are in man-heights above
 // the floor (the graph's ground line).
+//
+// Nobody moves across the stage faster than the waves flow over the graph ([maxSpeed]): an act that
+// travels slows to it, and a run to a new place takes as long as it needs. Legs step once a note at most.
 
 /** The acts: alone, or for the two together ([duo]). */
 internal enum class Act(val duo: Boolean) {
@@ -80,6 +83,11 @@ internal class StageShow(private val rnd: Random = Random) {
     private var refAt = Long.MIN_VALUE
     private var refCycle = 0L
     private var refBeat = 0.0
+    /** The fastest anyone may cross the stage: the waves' own speed (shares of the width per ms; 0 = no limit). */
+    var maxSpeed = 0f
+    private var cycleNow = 500L       // the music's note + rest now (legs step no faster)
+    private val lastAt = longArrayOf(Long.MIN_VALUE, Long.MIN_VALUE) // when each one was last placed
+    private var actStepMs = 500.0     // one step of the act, for its travel speed
 
     /** Where the first man is now: share of the width, and height above the floor in man-heights. */
     val leadSx: Float get() = last[0].sx
@@ -124,6 +132,7 @@ internal class StageShow(private val rnd: Random = Random) {
         seed = rnd.nextInt()
         // About 4 to 9 seconds an act, in whole steps (so an act doesn't always end with a bar)
         val stepMs = (ratio * cycleMs).toLong().coerceAtLeast(1L)
+        actStepMs = stepMs.toDouble()
         actSteps = ((rnd.nextLong(4000L, 9000L) / stepMs).toInt()).coerceIn(3, 14)
         if (act == Act.LEAPFROG || act == Act.TENNIS || act == Act.CAROUSEL) actSteps = actSteps.coerceAtLeast(6)
         // No turning back at the edges any more: an act goes one way, out at one edge and in at the other
@@ -145,11 +154,15 @@ internal class StageShow(private val rnd: Random = Random) {
     }
 
     /**
-     * On across the stage from where [who] was when the act began: [p] in stage crossings, [way] the
-     * direction. Not wrapped yet: [Ctx.place] brings him back in at the other edge.
+     * On across the stage from where [who] was when the act began: [v] steps into the act, a crossing
+     * every [per] steps (or slower: never faster than the waves flow), [way] the direction. Not
+     * wrapped yet: [Ctx.place] brings him back in at the other edge.
      */
-    private fun travel(p: Float, who: Int = me, way: Float = dir): Pair<Float, Float> =
-        (startSx[who] + way * (RIGHT - LEFT) * p) to way
+    private fun travel(v: Float, per: Float, who: Int = me, way: Float = dir): Pair<Float, Float> {
+        val speed = (RIGHT - LEFT) / per / actStepMs // shares of the width per ms, as the act would go
+        val slow = if (maxSpeed > 0f && speed > maxSpeed) (maxSpeed / speed).toFloat() else 1f
+        return (startSx[who] + way * (RIGHT - LEFT) * v / per * slow) to way
+    }
 
     /**
      * Draws the show at [now] on a floor at [floorY]; [h] is a man's height. [guide] keeps it in
@@ -158,6 +171,7 @@ internal class StageShow(private val rnd: Random = Random) {
     fun DrawScope.drawShow(now: Long, guide: GuideAnchor?, floorY: Float, h: Float, lead: Color, mate: Color) {
         val g = guide ?: return
         val cycle = g.cycleMs.coerceAtLeast(1L)
+        cycleNow = cycle
         // One count of steps that runs on and on: the clock it gets restarts at every bar (and at a
         // change of tempo), and the show must not jump or stand still there. The count is kept on
         // the clicks' grid, and only rebased (continuing from where it was) when the tempo changes.
@@ -226,6 +240,21 @@ internal class StageShow(private val rnd: Random = Random) {
                 running = abs(sx - from[who].sx) > 0.03f
                 facing = if (sx >= from[who].sx) 1f else -1f
             }
+            // Never faster across the stage than the waves flow: he runs on until he gets there
+            val prevAt = lastAt[who]
+            if (prevAt != Long.MIN_VALUE && maxSpeed > 0f) {
+                val step = maxSpeed * (now - prevAt).coerceIn(0L, 200L)
+                val ring = 1f + 2f * EDGE_OUT
+                var dx = wrapAround(x) - last[who].sx
+                if (dx > ring / 2f) dx -= ring
+                if (dx < -ring / 2f) dx += ring
+                if (abs(dx) > step + 0.002f) {
+                    x = last[who].sx + (if (dx > 0f) step else -step)
+                    running = true
+                    facing = if (dx > 0f) 1f else -1f
+                } else x = last[who].sx + dx
+            }
+            lastAt[who] = now
             x = wrapAround(x)
             last[who].sx = x
             last[who].up = y
@@ -240,7 +269,7 @@ internal class StageShow(private val rnd: Random = Random) {
             val (foot, running, runFacing) = place(who, sx, up)
             val hh = h * size
             if (running) {
-                val (a, l) = manLimbs(ManShape.RUN, (now % 100000L) / 75f)
+                val (a, l) = manLimbs(ManShape.RUN, (now % 1_000_000L) / maxOf(75f, 2f * cycleNow)) // a step a note at most
                 figure(foot, hh, color(who), 10f, a, l, runFacing, 0f)
                 return foot
             }
@@ -341,7 +370,7 @@ internal class StageShow(private val rnd: Random = Random) {
         // ------------------------------------------------------------------ solo acts
 
         fun dance(v: Float, f: Float) {
-            val (x, facing) = travel(v / 6f)
+            val (x, facing) = travel(v, 6f)
             val step = floor(v).toInt()
             val twirl = pick(step, 4) == 0 // now and then a turn on the spot, not on a fixed count
             val face = if (twirl && f in 0.25f..0.75f) -facing else facing
@@ -351,7 +380,7 @@ internal class StageShow(private val rnd: Random = Random) {
         }
 
         fun cartwheels(v: Float, f: Float) {
-            val (x, facing) = travel(v / 7f)
+            val (x, facing) = travel(v, 7f)
             val step = floor(v).toInt()
             when (pick(step, 4)) {
                 0 -> man(me, x, 0.45f * bounce(f), ManShape.AIR, facing = facing) // a leap instead
@@ -361,7 +390,7 @@ internal class StageShow(private val rnd: Random = Random) {
         }
 
         fun bike(v: Float, i: Int, f: Float) {
-            val (x, facing) = travel(v / 5f)
+            val (x, facing) = travel(v, 5f)
             val trick = pick(i, 5) // a hop, a wheelie, or just riding, in no fixed order
             val hop = trick == 0
             bicycle(me, x, if (hop) 0.45f * bounce(f) else 0f, facing, if (trick == 1) -28f * bounce(f) else if (hop) -15f * bounce(f) else 0f)
@@ -393,13 +422,13 @@ internal class StageShow(private val rnd: Random = Random) {
         }
 
         fun plane(v: Float) {
-            val (x, facing) = travel(v / 9f)
+            val (x, facing) = travel(v, 9f)
             val bob = sin(v / 2f * PI.toFloat())
             paperPlane(me, x, 1.1f + 0.45f * bob, facing, 12f * cos(v / 2f * PI.toFloat()))
         }
 
         fun pogo(v: Float, f: Float) {
-            val (x, facing) = travel(v / 8f)
+            val (x, facing) = travel(v, 8f)
             val b = bounce(f)
             val (foot, running, _) = place(me, x, (0.5f + 0.2f * pick(floor(v).toInt(), 3)) * b) // bounces of different heights
             if (running) { man(me, x, 0f, ManShape.RUN); return }
@@ -421,8 +450,8 @@ internal class StageShow(private val rnd: Random = Random) {
         fun flips(v: Float, i: Int, f: Float) {
             // A step to a new spot, then a back flip there; again and again across the stage
             val spot = i / 2
-            val (x0, facing) = travel(spot / 6f)
-            val (x1, _) = travel((spot + 1) / 6f)
+            val (x0, facing) = travel(spot.toFloat(), 6f)
+            val (x1, _) = travel((spot + 1).toFloat(), 6f)
             if (i % 2 == 0) {
                 man(me, x0 + (x1 - x0) * f, 0.1f * bounce(f), ManShape.RUN, phase = v * 2f, facing = facing)
             } else {
@@ -436,7 +465,7 @@ internal class StageShow(private val rnd: Random = Random) {
         }
 
         fun roll(v: Float, f: Float) {
-            val (x, _) = travel(v / 6f)
+            val (x, _) = travel(v, 6f)
             rolled(me, x, (0.25f + 0.15f * pick(floor(v).toInt(), 3)) * bounce(f), v)
         }
 
@@ -527,15 +556,15 @@ internal class StageShow(private val rnd: Random = Random) {
         }
 
         fun rolls(v: Float, f: Float) {
-            val (a, _) = travel(v / 6f)
-            val (b, _) = travel(v / 6f, 1, -dir)
+            val (a, _) = travel(v, 6f)
+            val (b, _) = travel(v, 6f, 1, -dir)
             rolled(1, b, 0.35f * abs(sin(PI.toFloat() * (v + 0.5f))), -v)
             rolled(0, a, 0.5f * bounce(f), v)
         }
 
         fun bikes(v: Float, i: Int, f: Float) {
-            val (a, fa) = travel(v / 6f)
-            val (b, fb) = travel((v - 0.9f) / 6f, 0) // following him, a little behind
+            val (a, fa) = travel(v, 6f)
+            val (b, fb) = travel(v - 0.9f, 6f, 0) // following him, a little behind
             bicycle(1, b, if (i % 4 == 2) 0.4f * bounce(f) else 0f, fb, if (i % 4 == 0) -25f * bounce(f) else 0f)
             bicycle(0, a, if (i % 4 == 3) 0.4f * bounce(f) else 0f, fa, if (i % 4 == 1) -25f * bounce(f) else 0f)
         }

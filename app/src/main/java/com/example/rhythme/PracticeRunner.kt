@@ -1,6 +1,7 @@
 package com.example.rhythme
 
 import android.os.SystemClock
+import androidx.annotation.StringRes
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -52,6 +53,11 @@ import kotlin.random.Random
 //
 // With no rest between the notes (one long flat wave) there is nothing to jump between: he dances
 // on the wave at the "now" line, in time with the notes; at a fast tempo he does tricks instead.
+//
+// His legs never step faster than the music: at most one step per note (a limb cycle every two
+// notes). In auto mode the player may choose, instead of the stage show, that he walks along the
+// waves or hangs from them like a rope, hand over hand, swinging across the rests; then he moves
+// along the waves no faster than they flow (he may keep his place on the screen, never overtake).
 
 private const val P_JUMP_MS = 280L
 private const val P_SLIP_MS = 380L
@@ -78,6 +84,18 @@ private const val FAST_CYCLE_MS = 600L
 
 /** The second man's color: violet, apart from the first one and from the score colors. */
 private val MateViolet = Color(0xFF9B7BFF)
+
+/** What he does when he plays by himself (auto mode): the stage show, a walk on the waves, or hanging from them. */
+enum class RunnerMotion(@StringRes val nameRes: Int) {
+    SHOW(R.string.runner_motion_show),
+    WALK(R.string.runner_motion_walk),
+    HANG(R.string.runner_motion_hang)
+}
+
+/** Walking or hanging: where on the screen he keeps (a share of the width), drifting back toward the left one. */
+private const val ROPE_KEEP_AT = 0.3f
+/** ...meanwhile going along the waves this much slower than they flow (so he drifts back to it). */
+private const val ROPE_DRIFT_RATE = 0.8
 
 /** How he jumps at a fast tempo (kept for a few notes, then another one). */
 internal enum class Style { PLANE, BIKE, POGO, BALL, FLICFLAC, FLIP }
@@ -226,6 +244,21 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     private var glideFromLevel = 0f
     private var lastStyle: Style? = null
 
+    // Auto mode without the stage show: walking along the waves, or hanging from them
+    /** Set by the screen every frame. */
+    var motion = RunnerMotion.SHOW
+    /** The stretch of the guide at a point of the timeline (the screen's waves), set by the screen. */
+    var waveAt: ((Double) -> GuideAnchor?)? = null
+    private var ropeOn = false
+    private var ropeAt = 0.0           // where he is on the timeline
+    private var ropeRate = ROPE_DRIFT_RATE
+    private var ropeLast = 0L
+    /** A note + rest of the music: his legs step no faster than one step a note. */
+    private var paceMs = 0L
+
+    /** A limb cycle's progress after [e] ms: [base] ms a cycle, never quicker than two notes. */
+    private fun pace(e: Long, base: Float): Float = e / maxOf(base, 2f * paceMs)
+
     // For the bicycle: the length of a note's wave on the screen
     private var noteMs = 0L
     private var wavePx = 0f
@@ -241,7 +274,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
      */
     fun stage(real: Long, now: Long, leftEdge: Double, playing: Boolean, guide: GuideAnchor?) {
         span = (now - leftEdge).coerceAtLeast(1.0)
-        if (guide != null) noteMs = guide.noteMs
+        if (guide != null) { noteMs = guide.noteMs; paceMs = guide.cycleMs }
         if (!playing && stage != RunnerStage.IDLE) {
             // The music stopped: off the wave and to the left edge
             val p = pose(now)
@@ -286,7 +319,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         }
         // A wave with no rests: dancing (once he is up on it)
         danceGuide = guide?.takeIf { it.restMs == 0L && stage == RunnerStage.PLAY }
-        val dancingNow = danceGuide != null && jumpAt != 0L && !busy(now) && !gliding()
+        val dancingNow = danceGuide != null && jumpAt != 0L && !busy(now) && !gliding() && !ropeOn
         if (dancingNow && !dancing) {
             val b = pose(now)
             danceLag = (now - b.at).coerceIn(0.0, span)
@@ -368,7 +401,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         sHead = 0f
         sShape = ManShape.RUN
         val speed = abs(GRAPH_NOW_AT - fromSx) * 1000f / approachMs // widths per second
-        sPhase = e / (if (speed > 0.5f) 75f else 130f)
+        sPhase = pace(e, if (speed > 0.5f) 75f else 130f)
         sTilt = if (speed > 0.5f) 10f else 4f
         sFacing = if (GRAPH_NOW_AT >= fromSx) 1f else -1f
     }
@@ -406,7 +439,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         val since = now - danceSince
         if (since < 450 && danceLag > 1.0) { // first a trot back to the line
             val f = since / 450f
-            return RunnerPose(now - danceLag * (1f - f), 0f, 0f, 8f, ManShape.RUN, since / 75f)
+            return RunnerPose(now - danceLag * (1f - f), 0f, 0f, 8f, ManShape.RUN, pace(since, 75f))
         }
         val at = now.toDouble()
         val u = ((now - g.at).coerceAtLeast(0L).toDouble() / g.cycleMs)
@@ -456,6 +489,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         jumpAt = 0L
         glideAt = 0L
         dancing = false
+        ropeOn = false
         slipMs = P_SLIP_MS
         gesture = null
         plan = null
@@ -635,7 +669,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         if (!enabled || guide == null) {
             if (!enabled) lastUserAt = now // the few seconds count from when it resumes
             auto = false
-            if (showOn) leadOffStage(now)
+            if (showOn || ropeOn) leadOffStage(now)
             endShow(now)
             if (gliding()) { // the plane comes down where it is
                 glideAt = 0L
@@ -655,16 +689,53 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
             if (duo) mate.jumpAt = 0L
             quietOn = true
             quietFrom = now
-            // The stage show begins: everyone on the stage first, from wherever they are
-            recast(now, true, duo)
+            // The stage show begins: everyone on the stage first, from wherever they are (or he
+            // starts walking along the waves, or hanging from them, from where he is)
+            if (motion == RunnerMotion.SHOW) recast(now, true, duo) else startRope(now)
         }
         if (!auto) return
         lastGuide = guide
+        if (motion != RunnerMotion.SHOW) {
+            // Walking or hanging (also when the choice changed in the middle of a show)
+            if (!ropeOn) startRope(now)
+            if (showOn || mateOnStage) { showOn = false; mateOnStage = false; show.clear() }
+            ropeTick(now)
+            return
+        }
+        if (ropeOn) { recast(now, true, duo); ropeOn = false } // back to the show, from where he is
         if (now >= segmentEnd) planSegment(now)
         val n = guide.nearestNoteStart(now)
         val legato = guide.restMs == 0L
         if (!showOn) leadOnWaves(now, guide, n, legato) // on the stage he keeps the show's time (StageShow.kt)
         if (duo && !legato && !mateOnStage) mateTick(now, guide)
+    }
+
+    /** Auto mode, walking or hanging: from where he is, along the waves. */
+    private fun startRope(now: Long) {
+        val p = pose(now)
+        val lo = atOf(0.12f, now)
+        val hi = atOf(GRAPH_NOW_AT, now)
+        ropeAt = p.at.coerceIn(lo, hi)
+        ropeLast = now
+        ropeRate = ROPE_DRIFT_RATE
+        ropeOn = true
+        glideAt = 0L
+        style = null
+        styleLeft = 0
+        dancing = false
+        visiting = false
+        gesture = null
+    }
+
+    /**
+     * Along the waves, never faster than they flow: at most as fast as they (then he keeps his place
+     * on the screen), mostly a little slower, so he drifts back toward [ROPE_KEEP_AT] and keeps there.
+     */
+    private fun ropeTick(now: Long) {
+        val dt = (now - ropeLast).coerceIn(0L, 120L)
+        ropeLast = now
+        ropeRate = if (fracOf(ropeAt, now) <= ROPE_KEEP_AT) 1.0 else ROPE_DRIFT_RATE
+        ropeAt += dt * ropeRate
     }
 
     /** Auto mode, the first man on the waves: a jump onto every note, a plane now and then. */
@@ -825,8 +896,8 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
      */
     fun carry(now: Long, leftEdge: Double, guide: GuideAnchor?) {
         lag = ((now - leftEdge) * (1f - MATE_LINE)).toLong()
-        if (auto && duo && !mateOnStage) mate.carry(now - lag, leftEdge, guide)
-        if (showOn) return
+        if (auto && duo && !mateOnStage && !ropeOn) mate.carry(now - lag, leftEdge, guide)
+        if (showOn || ropeOn) return
         if (stage != RunnerStage.PLAY || dancing || gliding()) return
         if (visiting) return // carried along on purpose
         if (jumpAt == 0L) {
@@ -903,6 +974,7 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
 
     /** Auto mode is over: everyone off the stage, the "now" line comes back. */
     private fun endShow(t: Long) {
+        ropeOn = false
         showOn = false
         mateOnStage = false
         show.clear()
@@ -921,6 +993,11 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
     private fun pose(now: Long): RunnerPose {
         if (stage != RunnerStage.PLAY) return RunnerPose(atOf(sx, now), sLevel, sLift, sTilt, sShape, sPhase, sHead, facing = sFacing)
         if (showOn) return RunnerPose(atOf(show.leadSx, now), 1f, show.leadUp * 20f, 0f, ManShape.AIR, 0f)
+        if (ropeOn) {
+            // Where he is for what comes next (off the waves, a press): on top of the wave, or under it
+            val level = if (motion == RunnerMotion.HANG) (1.12f / stageHigh.coerceAtLeast(1.2f)).coerceAtMost(1f) else 0f
+            return RunnerPose(ropeAt, level, 0f, 0f, ManShape.STAND, 0f)
+        }
         if (gliding()) return glidePose(now)
         if (dancing) danceGuide?.let { dg ->
             // A mood (after a release) on the spot, else the dance
@@ -963,10 +1040,10 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
             if (runTo > 0L) {
                 if (e < runMs) {
                     val f = e.toDouble() / runMs
-                    return RunnerPose(landAt + (runTo - landAt) * f, 1f, 0f, 8f, ManShape.RUN, e / 75f)
+                    return RunnerPose(landAt + (runTo - landAt) * f, 1f, 0f, 8f, ManShape.RUN, pace(e, 75f))
                 }
                 e -= runMs
-                if (e < P_CLIMB_MS) return RunnerPose(runTo.toDouble(), 1f - e.toFloat() / P_CLIMB_MS, 0f, 6f, ManShape.CLIMB, e / 80f)
+                if (e < P_CLIMB_MS) return RunnerPose(runTo.toDouble(), 1f - e.toFloat() / P_CLIMB_MS, 0f, 6f, ManShape.CLIMB, pace(e, 80f))
                 base = RunnerPose(standAt.toDouble(), 0f, 0f, 0f, ManShape.STAND, 0f)
             }
         }
@@ -987,6 +1064,13 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         val foot = Offset(x(p.at), high + (low - high) * p.level - p.lift.dp.toPx())
         val color = if (auto) Hit else Ink
         stageHigh = if (low > high) 1f * ((low - high) / h) else 0f
+        if (ropeOn) {
+            // Walking or hanging: his mate (when the pair is on) a little behind him, on the same waves
+            if (duo) drawRope(ropeAt - span / GRAPH_NOW_AT * 0.12, x, high, low, 17.dp.toPx(), MateViolet)
+            drawRope(ropeAt, x, high, low, h, color)
+            return
+        }
+        show.maxSpeed = (GRAPH_NOW_AT / span).toFloat() // on the stage too, no faster than the waves flow
         if (auto && duo && !mateOnStage) {
             // The mate's own "now" line, dashed, and the mate on it (drawn first, behind)
             val lx = x((now - lag).toDouble())
@@ -1005,6 +1089,54 @@ class PracticeRunner(private val rnd: Random = Random, private val isMate: Boole
         }
         // His color alone tells that he plays by himself (green): no badge
         if (!showOn) drawOne(p, foot, h, color, now)
+    }
+
+    /**
+     * One man walking along the waves, or hanging from them, at [at] on the timeline. His legs (or
+     * hands) step once a note at most; a rest he hops over (walking) or swings across (hanging).
+     */
+    private fun DrawScope.drawRope(at: Double, x: (Double) -> Float, high: Float, low: Float, h: Float, color: Color) {
+        val fx = x(at)
+        if (fx < -h * 2 || fx > size.width + h * 2) return
+        val g = waveAt?.invoke(at)
+        if (g == null || at < g.at) { // no wave here: on the ground, waiting for it
+            val (a, l) = manLimbs(ManShape.STAND, 0f)
+            drawFigure(Offset(fx, low), h, color, 0f, a, l)
+            return
+        }
+        val cyc = g.cycleMs.toDouble().coerceAtLeast(1.0)
+        val pos = (at - g.at) % cyc
+        val stride = ((at - g.at) / cyc * 0.5).toFloat() // one step a note: a limb cycle every two notes
+        val onNote = g.restMs == 0L || pos < g.noteMs
+        val f = if (onNote) 0f else ((pos - g.noteMs) / g.restMs.coerceAtLeast(1L)).toFloat().coerceIn(0f, 1f)
+        val restPx = abs(x(at + g.restMs) - x(at))
+        if (motion == RunnerMotion.WALK) {
+            if (onNote) {
+                val (a, l) = manLimbs(ManShape.RUN, stride)
+                drawFigure(Offset(fx, high), h, color, 4f, a, l)
+            } else {
+                // Over the rest in one hop, from this wave onto the next
+                val lift = minOf(h * 0.9f, restPx * 0.45f + h * 0.15f)
+                val (a, l) = manLimbs(ManShape.AIR, 0f)
+                drawFigure(Offset(fx, high - lift * 4f * f * (1f - f)), h, color, 0f, a, l)
+            }
+            return
+        }
+        // Hanging under the wave's top like on a rope: hands on it, the body below
+        val footY = minOf(high + 1.12f * h, low)
+        val handY = (high - footY) / h
+        if (onNote) {
+            val s = sin(stride * 2f * PI.toFloat())
+            val arms = floatArrayOf(0.17f * s, handY, -0.17f * s, handY) // hand over hand
+            val legs = floatArrayOf(-0.06f + 0.05f * s, 0f, 0.06f + 0.05f * s, -0.05f) // dangling
+            drawFigure(Offset(fx, footY), h, color, 5f * s, arms, legs)
+        } else {
+            // Across the rest in one swing, reaching for the next wave
+            val dip = h * 0.25f * sin(PI.toFloat() * f)
+            val arms = floatArrayOf(0.3f, handY + 0.08f, 0.22f, handY + 0.02f)
+            val legs = floatArrayOf(-0.16f, -0.06f, -0.06f, 0f)
+            drawFigure(Offset(fx, footY + dip), h, color, -16f + 32f * f, arms, legs)
+        }
     }
 
     /** The mate, in his own time [mt] (behind the first man's). */
