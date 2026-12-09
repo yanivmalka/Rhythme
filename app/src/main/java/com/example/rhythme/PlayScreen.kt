@@ -437,9 +437,12 @@ class PlaySettings(private val prefs: SharedPreferences) {
     private val styleState = mutableStateOf(ImprovStyle.entries.firstOrNull { it.name == prefs.getString("improv_style", null) } ?: ImprovStyle.FREE)
     /** The improvisation's style (ImprovStyle.kt): how the free tune moves, its scales, chords and drums. */
     var improvStyle: ImprovStyle get() = styleState.value; set(v) { styleState.value = v; prefs.edit().putString("improv_style", v.name).apply() }
-    private val melodyArtState = mutableStateOf(prefs.getBoolean("melody_art", true))
-    /** While the app plays by itself, the pad shows the tune drawn as it plays (instead of words). */
-    var melodyArt: Boolean get() = melodyArtState.value; set(v) { melodyArtState.value = v; prefs.edit().putBoolean("melody_art", v).apply() }
+    private val melodyArtState = mutableStateOf(
+        ArtStyle.entries.firstOrNull { it.name == prefs.getString("melody_art_style", null) }
+            ?: if (prefs.getBoolean("melody_art", true)) ArtStyle.LASER_BALL else ArtStyle.OFF
+    )
+    /** While the app plays by itself, the pad shows the tune drawn as it plays, in this picture (instead of words). */
+    var melodyArt: ArtStyle get() = melodyArtState.value; set(v) { melodyArtState.value = v; prefs.edit().putString("melody_art_style", v.name).apply() }
     private val diagramRepeatState = mutableStateOf(prefs.getBoolean("diagram_repeat", false))
     /** The enlarged diagram's play-through goes up and down again and again (until stopped, or the stop-by-itself time). */
     var diagramRepeat: Boolean get() = diagramRepeatState.value; set(v) { diagramRepeatState.value = v; prefs.edit().putBoolean("diagram_repeat", v).apply() }
@@ -2232,6 +2235,8 @@ fun RhythmPlayScreen(
                     )
                 }
             }
+            // The app playing by itself with its picture on: the picture is the whole pad, no rings fill
+            fun artOn() = demoMode && isPlaying && settings.melodyArt != ArtStyle.OFF
             val pad: @Composable () -> Unit = {
                 Box(Modifier.size(300.dp * padScale), contentAlignment = Alignment.Center) {
                 Box(Modifier.requiredSize(300.dp).graphicsLayer { scaleX = padScale; scaleY = padScale }, contentAlignment = Alignment.Center) {
@@ -2488,14 +2493,14 @@ fun RhythmPlayScreen(
                                 topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke)
                             )
                         }
-                        under?.let {
+                        if (!artOn()) under?.let {
                             drawArc(
                                 color = it,
                                 startAngle = 0f, sweepAngle = 360f, useCenter = false,
                                 topLeft = Offset(inset, inset), size = arcSize, style = Stroke(stroke)
                             )
                         }
-                        if (sweep > 0f) drawArc(
+                        if (sweep > 0f && !artOn()) drawArc(
                             color = color,
                             startAngle = -90f, sweepAngle = 360f * sweep.coerceIn(0f, 1f), useCenter = false,
                             topLeft = Offset(inset, inset), size = arcSize,
@@ -2506,7 +2511,7 @@ fun RhythmPlayScreen(
                         val radius = (size.width - stroke) / 2
                         val marks: Float = if (barRing) timeSignature.pulsesPerBar.toFloat() else pulses
                         var k = 1
-                        while (k < marks) {
+                        while (k < marks && !artOn()) {
                             val angle = Math.toRadians((-90.0 + 360.0 * k / marks))
                             val barStart = !barRing && (pressBarPulse + k) % timeSignature.pulsesPerBar == 0
                             val lit = if (barRing) sweep * marks >= k else noteFraction * pulses >= k // lit as the fill passes (each lap)
@@ -2529,10 +2534,10 @@ fun RhythmPlayScreen(
                             .clip(CircleShape)
                             .background(PadBlue)
                             .drawBehind {
-                                if (lightOn() && isHolding && lightStage < 2 && (targetMs < LIGHT_BLUR_MS || restMs < LIGHT_BLUR_MS)) {
+                                if (lightOn() && isHolding && lightStage < 2 && !artOn() && (targetMs < LIGHT_BLUR_MS || restMs < LIGHT_BLUR_MS)) {
                                     // Too quick for the eye to tell note from rest: a steady glow, no flicker
                                     drawRect(lerp(PadBlue, FillBlue, 0.45f * lightLevel))
-                                } else if (lightOn() && isHolding && lightStage < 2 && targetMs < FAST_LIGHT_MS) {
+                                } else if (lightOn() && isHolding && lightStage < 2 && !artOn() && targetMs < FAST_LIGHT_MS) {
                                     // A quick note: no fill to follow, the whole pad changes color at each
                                     // note (two shades in turn) and glows brightest right at its start
                                     val p = (now() - startTime).toFloat() / holdTarget()
@@ -2540,7 +2545,7 @@ fun RhythmPlayScreen(
                                     val pop = (1f - (p - lap) * 3f).coerceAtLeast(0f)
                                     val shade = if (lap % 2 == 0) FillBlue else lapShade(FillBlue)
                                     drawRect(lerp(PadBlue, shade, (0.55f + 0.45f * pop) * lightLevel))
-                                } else if (lightOn() && isHolding && lightStage < 2) {
+                                } else if (lightOn() && isHolding && lightStage < 2 && !artOn()) {
                                     val look = lapLook((now() - startTime).toFloat() / holdTarget(), FillBlue, releaseCoach.window)
                                     val below = look.under ?: PadBlue
                                     if (look.under != null) drawRect(below)
@@ -2573,8 +2578,8 @@ fun RhythmPlayScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         // The app playing by itself: instead of words, the tune drawn as it plays (MelodyArt.kt)
-                        val art = demoMode && isPlaying && settings.melodyArt
-                        if (art) MelodyArt(liveNote, (60000.0 / playBpm).toLong(), Modifier.fillMaxSize().padding(12.dp).clip(CircleShape))
+                        val art = artOn()
+                        if (art) MelodyArt(liveNote, (60000.0 / playBpm).toLong(), settings.melodyArt, Modifier.fillMaxSize().clip(CircleShape))
                         if (isPlaying) BarDots(timeSignature, beatInBar, Modifier.align(Alignment.BottomCenter).padding(bottom = 34.dp).alpha(PULSE_ALPHA[fader.stage(Aid.PULSE)]))
                         if (!art) PadLabel(
                             holdPhase = {
@@ -2592,6 +2597,7 @@ fun RhythmPlayScreen(
                     // When to let go: the ring shrinking onto the target band (fades with the graph's pulse)
                     // It closes in from outside the pad onto its outer ring, so the finger never covers it
                     Canvas(Modifier.requiredSize(340.dp)) {
+                        if (artOn()) return@Canvas // the picture alone: no closing rings either
                         val t = now()
                         drawReleaseRing(
                             targetRadius = 131.dp.toPx(),
@@ -3255,7 +3261,7 @@ private fun lapShade(c: Color): Color =
  * icon shows that it opens a choice; the menu names both options.
  */
 @Composable
-private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit, vary: Boolean, onVary: (Boolean) -> Unit, art: Boolean, onArt: (Boolean) -> Unit) {
+private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit, vary: Boolean, onVary: (Boolean) -> Unit, art: ArtStyle, onArt: (ArtStyle) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val label = stringResource(R.string.cd_mode_toggle)
     Box {
@@ -3305,12 +3311,16 @@ private fun ModeButton(demoMode: Boolean, onSelect: (Boolean) -> Unit, vary: Boo
                 text = { Text(stringResource(R.string.rhythm_vary)) },
                 onClick = withTap { onVary(!vary) }
             )
-            // Imitate mode: the pad shows the tune drawn as it plays, instead of words
-            DropdownMenuItem(
-                leadingIcon = { Checkbox(checked = art, onCheckedChange = null) },
-                text = { Text(stringResource(R.string.melody_art)) },
-                onClick = withTap { onArt(!art) }
-            )
+            // Imitate mode: the pad shows the tune drawn as it plays, instead of words: which picture
+            HorizontalDivider()
+            Text(stringResource(R.string.melody_art), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+            ArtStyle.entries.forEach { st ->
+                DropdownMenuItem(
+                    leadingIcon = { RadioButton(selected = st == art, onClick = null) },
+                    text = { Text(stringResource(st.nameRes)) },
+                    onClick = withTap { onArt(st) }
+                )
+            }
         }
     }
 }

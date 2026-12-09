@@ -433,4 +433,8 @@
     <string name="style_rock">Rock</string>
     <string name="style_classical">Classical</string>
     <string name="style_hasidic">Hasidic</string>
+    <string name="art_off">None (words)</string>
+    <string name="art_laser_ball">Laser ball of notes (3D)</string>
+    <string name="art_tunnel">Tunnel of notes (3D)</string>
+    <string name="art_star">Star of light</string>
 </resources>

@@ -419,7 +419,7 @@
     <string name="sd_play_updown">נגן עולה ויורד</string>
     <string name="sd_repeat">חזרה</string>
     <string name="sd_repeat_hint">שוב ושוב עד עצירה, לכל היותר %1$s (זמן העצירה האוטומטית)</string>
-    <string name="melody_art">המנגינה מצוירת על הלחצן</string>
+    <string name="melody_art">ציור המנגינה על הלחצן</string>
     <string name="style_title">סגנון אלתור</string>
     <string name="style_free">חופשי</string>
     <string name="style_calm">רגוע</string>
@@ -429,4 +429,8 @@
     <string name="style_rock">רוק</string>
     <string name="style_classical">קלאסי</string>
     <string name="style_hasidic">חסידי</string>
+    <string name="art_off">בלי (טקסט)</string>
+    <string name="art_laser_ball">כדור תווים בלייזר (תלת־ממד)</string>
+    <string name="art_tunnel">מנהרת תווים (תלת־ממד)</string>
+    <string name="art_star">כוכב אור</string>
 </resources>
